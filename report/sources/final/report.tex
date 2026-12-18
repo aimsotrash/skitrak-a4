@@ -1,0 +1,519 @@
+% CS6650 Assignment 4 -- final group report.
+% Build: latexmk -pdf -jobname=CS6650_A4_SkiTrak_Group report.tex
+\documentclass[11pt]{article}
+\usepackage[margin=0.85in,headheight=14pt]{geometry}
+\usepackage{lmodern}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{microtype}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{float}
+\usepackage[font=small,labelfont=bf,skip=4pt]{caption}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usepackage{fancyhdr}
+\usepackage{pdfpages}
+\usepackage[hidelinks]{hyperref}
+
+\graphicspath{{images/}{../part-a/images/}{../images/p3a-async/}}
+\newcommand{\repo}{https://github.khoury.northeastern.edu/nikhilpawar06/skitrak-a4}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{4pt}
+\setlength{\textfloatsep}{8pt}
+\setlength{\floatsep}{6pt}
+\setlength{\intextsep}{6pt}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\renewcommand{\arraystretch}{1.12}
+
+% "Key result" box at the top of every section.
+\definecolor{keyframe}{RGB}{31,78,121}
+\definecolor{keyfill}{RGB}{232,240,248}
+\newcommand{\keyresult}[1]{%
+  \par\noindent\fcolorbox{keyframe}{keyfill}{%
+    \parbox{\dimexpr\linewidth-2\fboxsep-2\fboxrule\relax}{\textbf{\color{keyframe}Key result.}\ #1}}\par\smallskip}
+% Who presents a section, under its title.
+\newcommand{\presenter}[1]{{\small\color{gray}Presenter: #1}\par\smallskip}
+
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small CS6650 A4 \textperiodcentered{} SkiTrak}
+\fancyhead[R]{\small\nouppercase{\rightmark}}
+\fancyfoot[C]{\small\thepage}
+\renewcommand{\sectionmark}[1]{\markright{\thesection.\ #1}}
+
+\begin{document}
+
+% ------------------------------------------------------------------ front matter
+\begin{center}
+{\LARGE\bfseries CS6650 Assignment 4: SkiTrak, Optimization\\[2pt] and an Agentic Concierge}\\[8pt]
+{\small Group report \quad\textperiodcentered\quad Repository: \url{\repo}}
+\end{center}
+\vspace{-4pt}
+\begin{table}[H]\centering\small
+\caption{Team and roles. Each member presents their own section (2.5 minutes each).}
+\begin{tabularx}{\linewidth}{@{}lYl@{}}\toprule
+\textbf{Member} & \textbf{Role} & \textbf{Section}\\\midrule
+Nikhil Pawar & Part A: baseline and optimizations, plus the combined run & \S\ref{sec:parta}, \S\ref{sec:combined}\\
+Preethi Gajawada & Part B: agent, tools, retrieval, recap, overload control, cost model & \S\ref{sec:agent}\\
+Prakshi Agrawal & Part B: async pipeline, queue depth, architecture diagram & \S\ref{sec:async}\\
+Ishan Chaudhary & Part B: resilience layer (timeouts, retries, circuit breaker, fallback) and the final EC2 concierge runs & \S\ref{sec:resilience}\\\bottomrule
+\end{tabularx}
+\end{table}
+
+% ------------------------------------------------------------------ 1. overview
+\section{Overview and architecture}\label{sec:overview}
+\keyresult{One system, two workloads. The swipe pipeline (Assignment~3, optimized in Part~A) keeps
+its 10K~req/s with 0 errors while the LLM concierge (Part~B) runs next to it on a degraded model:
+the only coupling is a job queue and read calls with their own timeouts and breakers.}
+
+SkiTrak ingests lift-ride swipes (ALB, two Tomcat servers, three RabbitMQ brokers, a consumer,
+PostgreSQL 17) and serves skier stats from the same database. Part~A makes the read path cheaper.
+Part~B adds a concierge: an agent answers a skier's English question from SkiTrak's own APIs and a
+local retrieval index, with a mock LLM writing the sentence.
+
+\textbf{The sync/async boundary.} Everything left of the red line in Figure~\ref{fig:arch} is
+synchronous and cheap: \texttt{POST /concierge/ask} validates, checks admission control and the
+answer cache, writes a job row, publishes to RabbitMQ and returns \textbf{202 with a job ID in about
+50\,ms}. Everything right of it is asynchronous: a worker runs the agent (5--15\,s, almost all of it
+waiting on the model), saves the answer and only then acks. A slow model therefore makes a queue
+longer; it cannot hold a request thread or slow down the swipe pipeline.
+
+\begin{figure}[H]\centering
+\includegraphics[width=0.8\linewidth]{p3a_architecture_async.png}
+\caption{Async concierge pipeline (Prakshi). The API answers on the left of the red line; the slow
+agent and model work happens in the workers on the right. Its tools read SkiTrak through the same ALB.}
+\label{fig:arch}
+\end{figure}
+
+% ------------------------------------------------------------------ 2. Part A
+\clearpage
+\section{Part A: baseline and optimizations}\label{sec:parta}
+\presenter{Nikhil Pawar}
+\keyresult{A 10\,s Caffeine stats cache raised maximum throughput from \textbf{17.4K to 44.7K
+req/s (+156\%)} with skewed reads and \textbf{26.8K to 32.0K (+19\%)} with uniform reads, and halved
+DB work at a fixed 10K/s ($-$51\%). A bigger DB pool did not help: the DB's CPU is the limit.}
+
+\textbf{Baseline (Task 1).} The four Assignment~3 designs were compared blind: one model wrote the
+comparison from anonymized documents, a second model from another vendor ranked them separately and
+audited it. Both rankings came out D, C, A, B; final scores \textbf{D~23}, C~19, A~19, B~11 of 30
+(Appendix~\ref{app:baseline}). We chose D (Nikhil's A3): the only design that partitions RabbitMQ
+across three brokers, the only one with failure tests measured at load (a DB outage at about 45K
+swipes/s replayed 1.16M swipes with none lost), and a write path that drained 2.3$\times$ the
+maximum ingest rate. Its weak spot: \textbf{the read path was never load-tested}, and the graded
+test is 70\% reads, so Part~A works on reads.
+
+\textbf{Method.} JMeter, 1,000 threads, 70/30 read/write. Reads are either \textbf{uniform} over all
+100K skiers or \textbf{skewed 80/20}. All before/after comparisons are runs from one session on one
+warmed ALB; every run is listed in \texttt{load-tests/jmeter/results/runs.csv} (Appendix~\ref{app:parta}).
+
+\textbf{Optimization 1: Caffeine cache for skier stats.}
+\emph{What:} each server keeps a cache in front of \texttt{GET /skiers/\{id\}/stats} (up to 100K
+entries, about 200\,MB, expire-after-write TTL, hit/miss counters on \texttt{/metrics}; 404s not
+cached). \emph{Why:} one stats read costs two DB queries, and at high load the DB is the bottleneck.
+\emph{How staleness is handled:} \texttt{?after=<eventId>} skips the cache and waits for that swipe,
+so a skier always sees their own writes. A TTL was chosen over invalidation on every consumer commit,
+which would couple the consumer to two cache copies on two servers.
+
+\textbf{Optimization 2: DB connection-pool sizing.} Pools of 8, 16, 32 and 64 per server were
+tested; \textbf{32 kept}. At a fixed 10K/s latency was identical (GET p50 15\,ms) and DB
+transactions/s stayed at 14.1K, but DB CPU rose with pool size: 41\%, 46\%, 51\%, 53\%. Uncapped,
+pool 8 reached 20.0K/s and pool 32 18.4K/s, both with the DB at 98--100\% CPU, within run-to-run
+drift. Once the 8-connection queue is gone the DB's own CPU is the limit, so a bigger pool only moves
+the queue into Postgres. \textbf{The fix is fewer DB queries, not more connections} --- which is
+what the cache does. (An earlier 23.4K pool result came from a misconfigured rate timer and did not
+reproduce, so it is not used.)
+
+\begin{table}[H]\centering\small
+\caption{JMeter before/after (1,000 users, 70\% reads).}\label{tab:parta}
+\begin{tabularx}{\linewidth}{@{}lYY@{}}\toprule
+Test & Before & After\\\midrule
+Max throughput, skewed reads & 17.4K req/s & \textbf{44.7K req/s (+156\%)}\\
+Max throughput, uniform reads & 26.8K req/s (mean of 2), DB 91--100\% & \textbf{32.0K req/s (+19\%)}, DB 60\%\\
+DB work at a fixed 10K req/s (skewed) & 14.1K tx/s, 47\% CPU & \textbf{7.0K tx/s ($-$51\%), 29\% CPU}\\
+Graded test, 333 req/s (uniform) & GET p50 15\,ms, DB 3\% & unchanged (system idle either way)\\\bottomrule
+\end{tabularx}
+\end{table}
+
+\textbf{Which number matters.} Real traffic is skewed: skiers on the mountain today re-check their
+own stats while most of the 100K are idle. So \textbf{+156\% is the realistic case and +19\%
+(uniform) is the worst-case floor}; the 80/20 split is an assumption, not measured traffic. With the
+cache the DB dropped from 100\% to 77\% CPU while serving 2.6$\times$ the requests (hit rate
+76.8\%). At the graded 333/s every host is under 5\% CPU and about 11 of the 15\,ms is network, so
+the optimizations only show at higher load.
+
+\begin{figure}[H]\centering
+\includegraphics[width=0.82\linewidth]{max_rate.png}
+\caption{Uncapped, skewed reads: without the cache (left) the DB saturates at 17.4K req/s; with the
+10\,s cache (right) throughput reaches 44.7K req/s.}\label{fig:maxrate}
+\end{figure}
+\begin{figure}[H]\centering
+\includegraphics[width=0.82\linewidth]{fixed_rate.png}
+\caption{Fixed 10K req/s. Pool size leaves the DB's work unchanged and raises its CPU; the cache halves the work.}\label{fig:fixedrate}
+\end{figure}
+
+\begin{figure}[H]\centering
+\includegraphics[width=0.72\linewidth]{jmeter_stats.png}
+\caption{JMeter dashboard statistics, uniform reads, no rate cap: no cache (top, 27.7K req/s, median 34\,ms) vs 10\,s cache (bottom, 31.9K req/s, median 17\,ms); 0 errors in both.}\label{fig:jmstats}
+\end{figure}
+
+\begin{table}[H]\centering\small
+\caption{Part A tradeoffs.}\label{tab:parta-trade}
+\begin{tabularx}{\linewidth}{@{}p{3.1cm}YY@{}}\toprule
+\textbf{Decision} & \textbf{What it buys} & \textbf{What it costs}\\\midrule
+10\,s stats cache (Caffeine, per server) & $-$51\% DB work, +156\% max throughput (skewed) & stats up to 10\,s stale for other viewers; the two servers can briefly disagree; $\sim$200\,MB heap each; no request coalescing on expiry\\
+TTL, not invalidation & consumer stays decoupled from the servers & staleness bounded by the TTL rather than zero; \texttt{?after=} needed for read-your-writes\\
+Pool 32, not 64 & no queueing for connections; lower DB CPU than 64 & no throughput gain over 8 (DB-bound); 10\% more DB CPU than pool 8 at 10K/s\\\bottomrule
+\end{tabularx}
+\end{table}
+
+% ------------------------------------------------------------------ 3. Part B agent
+\clearpage
+\section{Part B: the agent, tools, retrieval and cost}\label{sec:agent}
+\presenter{Preethi Gajawada}
+\keyresult{\textbf{The model is never the source of a number}: every figure is computed in Python
+from tool results before the model sees it. Hybrid retrieval beats BM25 at hit@1 (\textbf{67\% vs
+57\%}), and the fallback cuts cost per answer \textbf{6.7$\times$} under the worst fault.}
+
+\textbf{Design principle.} The model is treated as a slow, flaky, expensive downstream dependency
+that happens to speak English. Arithmetic happens in \texttt{agent/facts.py}; the model only turns
+grounded facts into a sentence. Three tools are exposed as function schemas:
+\texttt{get\_skier\_stats} (the A3 stats API), \texttt{get\_resort\_leaderboard} (a new
+\texttt{ResortServlet} that also returns \texttt{verticalToPassNext}, the feet needed to overtake
+the skier above) and \texttt{search\_resort\_info} (local retrieval).
+
+\textbf{The agent loop and its bounds.} An agent loop is an unbounded \texttt{while} around a paid
+network call, so it gets three independent stops (Table~\ref{tab:bounds}). The third was found by
+measurement: in an early run 4 of 30 jobs ran out of time before composing; reserving time for the
+final call took that to zero.
+
+\begin{table}[H]\centering\small
+\caption{Three independent stops on the agent loop.}\label{tab:bounds}
+\begin{tabular}{@{}lll@{}}\toprule
+Guard & Setting & Stops\\\midrule
+Step count & \texttt{AGENT\_MAX\_STEPS} = 4 & a planner that keeps asking\\
+Wall-clock deadline & \texttt{AGENT\_DEADLINE\_MS} = 20000 & slow calls that each individually succeed\\
+Compose reserve & \texttt{LLM\_TIMEOUT\_MS} + 500 & planning starving composing\\\bottomrule
+\end{tabular}
+
+{\footnotesize\itshape The deadline fired \textbf{zero} times across six campaigns: the model
+timeout and the breaker always intercept first, so it is a backstop rather than a tuning knob.\par}
+\end{table}
+
+\textbf{Context budget.} Fixed \emph{before} anything is retrieved: 1,600 prompt tokens (system
+$\sim$70, question 120, facts 700, retrieval 500) plus a 300-token completion reserve. Every section
+is measured with the same token counter the mock bills with, and overflow drops \emph{whole} items,
+retrieval first, because half a sentence of evidence is worse than none. A real job used 650 of
+1,600; a stress test forcing 40 facts and 40 chunks stayed within budget at 1,198.
+
+\textbf{Retrieval.} Okapi BM25 over the resort corpus, plus a bonus LSA vector store; hybrid fuses
+both rankings by reciprocal rank. Over 63 labelled queries hybrid wins every group:
+\textbf{67\% vs 57\% hit@1} overall and 43\% vs 24\% on paraphrases, at 0.07\,ms vs 0.02\,ms per
+search (irrelevant beside a model call). \texttt{RETRIEVAL\_MODE} now defaults to \texttt{hybrid}.
+
+\textbf{Recap idempotency.} The recap upsert overwrites only when the new run saw strictly more
+runs, so a redelivery writes nothing and a later run refreshes: idempotent, but not frozen.
+
+\textbf{Overload control.} One worker serves $\sim$2 jobs/s when every job plans with the model,
+and $\sim$4 jobs/s once the adaptive planner engages --- the service rate is load-dependent by
+design, which is why it is quoted as a band (3.9--32.9 jobs/s) rather than a constant. Four
+mechanisms keep the queue
+honest: shed at the door when the oldest job has waited $>$15\,s (503 + \texttt{Retry-After}); skip
+the model for jobs that waited $>$45\,s; plan deterministically (5 model calls $\to$ 1) when depth
+$>$20 or arrivals outrun completions. The saving always comes out of planning, never the evidence:
+cheap paths still call all three tools.
+
+\textbf{Cost model.} Cost per answer = \emph{billable model calls per answer} $\times$ \emph{cost per
+call}. The mechanisms move the first factor; the prompt budget fixes the second.
+
+\begin{table}[H]\centering\small
+\caption{Cost by fault profile (Preethi's campaign, our mock, \emph{old} resilience settings:
+6\,s model timeout, 5-in-a-row breaker).}\label{tab:cost}
+\begin{tabular}{@{}lrrrr@{}}\toprule
+Profile & Calls/answer & \$/call & Cost/1K & Degraded\\\midrule
+healthy & 2.18 & \$0.002154 & \$4.69 & 0\%\\
+30\% rate limited & 1.24 & \$0.002557 & \$3.18 & 20\%\\
+40\% tail @ 15\,s & 0.30 & \$0.002318 & \$0.70 & 83\%\\\bottomrule
+\end{tabular}
+\end{table}
+
+The \textbf{6.7$\times$ fall} under the slow tail comes from the middle column: the bill drops
+because the agent stops calling the model, so the breaker is a cost control as much as a latency
+control. \textbf{Cache vs adaptive planner:} shrinking the skier pool raised the cache hit rate from
+1\% to 89\% and cut cost from \$4.54 to \$0.69 per 1K, but $(1-h)$ under-predicts by a third at
+89\%: with the queue kept short by cache hits, the adaptive planner fires less (75\% $\to$ 38\% of
+jobs), so calls per \emph{uncached} answer rise from 2.08 to 3.48. Two cost mechanisms interact.
+
+\begin{table}[H]\centering\small
+\caption{Agent tradeoffs.}\label{tab:agent-trade}
+\begin{tabularx}{\linewidth}{@{}p{3.3cm}YY@{}}\toprule
+\textbf{Decision} & \textbf{What it buys} & \textbf{What it costs}\\\midrule
+Degrade the answer, never drop the job & 0 failed jobs across every profile & 1,053 answers in one campaign composed without the model: correct, grounded, shorter\\
+Answer cache per process, not shared & no extra network hop, no new component & hit rate falls as workers are added; the cache figure is a single-worker best case\\
+Shed on queue \emph{age}, not depth & 121 of 121 engagements fired while the queue was still shallow & a second sampled quantity; a threshold in seconds that must track the deadline\\
+Deterministic planner on the course mock & the agent calls all three tools, so evidence is real & those runs do not exercise the model's planning\\
+A mock model, not a real provider & faults on demand; repeatable, free runs & answer prose is not evidence; only the grounding pipeline is measured\\\bottomrule
+\end{tabularx}
+\end{table}
+\begin{figure}[h]\centering
+\includegraphics[width=\linewidth]{images/jmeter_latency_preethi.png}
+\caption{End-to-end concierge latency per job under JMeter (Preethi's campaign: our mock, 4 jobs/s, one worker, \emph{old} resilience settings). The slow tail splits the population: most jobs fall back fast while a minority climbs off the axis, so p50 falls to 525\,ms while p99 rises past 43\,s.}
+\end{figure}
+
+Full detail, the load campaign and the course-mock comparison: Appendix~\ref{app:preethi}.
+
+% ------------------------------------------------------------------ 4. Part B async
+\clearpage
+\section{Part B: the async pipeline}\label{sec:async}
+\presenter{Prakshi Agrawal}
+\keyresult{The API answers in about \textbf{50\,ms}; the 5--15\,s of agent work runs behind a
+RabbitMQ queue. On EC2 with the course mock the queue stayed \textbf{bounded in all three fault
+profiles}; under the slow tail, admission control refused 7 of 787 requests (under 1\%) to cap it.}
+
+\textbf{Sync vs async.} A concierge answer takes about 5\,s (up to 15\,s with the degraded mock),
+and about 99\% of it is waiting for the model. Answering synchronously would hold a server thread
+that long per request, and a slow model would slow down all of SkiTrak. As a background job, a slow
+model only makes the queue longer. The cost: the client must poll or stream, and at-least-once
+delivery needs a job table and idempotency.
+
+\begin{figure}[H]\centering
+\includegraphics[width=0.78\linewidth]{p3a_flow_numbered.png}
+\caption{The flow of one question. Left of the red line the client waits; right of it the work runs in the background.}\label{fig:flow}
+\end{figure}
+
+\textbf{The 9 steps.} (1) client \texttt{POST /concierge/ask}; (2) API validates, checks admission,
+cache and idempotency key, writes a \texttt{queued} job row; (3) publishes to RabbitMQ and waits for
+the broker's confirm; (4) returns \textbf{202 + job ID}, ending the client's wait; (5) RabbitMQ
+delivers to a worker (at most 8 jobs each); (6) worker marks it \texttt{running} and runs the agent;
+(7) saves the answer as \texttt{done}; (8) \emph{only then} acks, so a crash before this redelivers
+the job to another worker; (9) the client polls \texttt{GET /concierge/jobs/\{id\}} or holds an SSE
+stream.
+
+\begin{table}[H]\centering\small
+\caption{Failures found by breaking the pipeline on purpose, and the fixes (each re-tested).}\label{tab:failfix}
+\begin{tabularx}{\linewidth}{@{}YYp{3.6cm}@{}}\toprule
+\textbf{Problem} & \textbf{Fix} & \textbf{Result}\\\midrule
+RabbitMQ down: API returned 500, left a stuck \texttt{queued} job, then refused \emph{every} request & catch every publish error, mark the job \texttt{failed}, 503 + \texttt{Retry-After} & clean 503; API keeps working\\
+RabbitMQ restarted: worker looked fine but stopped taking jobs & keep a reference so the consumer is restored; \texttt{/healthz} shows consuming & worker resumes by itself\\
+One unreadable message looped 3,915 times a second & drop messages that cannot be read & dropped once\\
+Postgres down: failed jobs retried 402 times in 2 minutes & backoff 0.5\,s doubling to 10\,s & $\sim$50 retries/min; all jobs finished later\\
+Answer cache never used & API saves the answer when it hands it out & repeat question: 200 in 13\,ms, no model call\\
+Stuck \texttt{running}/\texttt{queued} jobs forever & sweeper every 30\,s marks them \texttt{failed} & cleaned within 30\,s\\\bottomrule
+\end{tabularx}
+\end{table}
+
+\textbf{Queue depth on EC2.} \texttt{queue\_sampler.py} recorded, every second, jobs waiting in
+RabbitMQ, jobs running and the age of the oldest waiting job, during the course-mock runs at
+3~jobs/s (the same EC2 runs as Table~\ref{tab:final}).
+
+\begin{figure}[H]\centering
+\includegraphics[width=\linewidth]{queue_depth_course_mock_ec2.png}
+\caption{Queue depth on EC2, course mock. Top: jobs waiting (blue) and running (orange). Bottom: wait
+of the oldest job, with the 15\,s admission limit (red).}\label{fig:qdepth}
+\end{figure}
+
+\begin{table}[H]\centering\small
+\caption{Queue behaviour per fault profile (EC2, course mock).}\label{tab:qdepth}
+\begin{tabular}{@{}lrrr@{}}\toprule
+ & Healthy & Slow tail (40\% at 15\,s) & Rate limited (30\% 429)\\\midrule
+Accepted (202) & 797 & 780 & 794\\
+Refused (503) & 0 & \textbf{7} & 0\\
+Peak jobs waiting & 12 & \textbf{64} & 31\\
+Peak jobs running & 8 & 8 & 8\\
+Longest wait (oldest job) & 1.4\,s & \textbf{16.6\,s} & 5.1\,s\\\bottomrule
+\end{tabular}
+\end{table}
+Healthy: one bump, then zero. Slow tail: slow calls fill all 8 slots and the queue rises in waves
+that do not grow; admission control at 15\,s stopped it growing without limit. Rate limited: 429s
+are retried with backoff, causing short bumps the worker catches up on.
+
+\begin{table}[H]\centering\small
+\caption{Async pipeline tradeoffs.}\label{tab:async-trade}
+\begin{tabularx}{\linewidth}{@{}p{3.3cm}YY@{}}\toprule
+\textbf{Decision} & \textbf{What it buys} & \textbf{What it costs}\\\midrule
+Async job, not a direct answer & API answers in $\sim$50\,ms; a slow model cannot slow SkiTrak & client must poll or stream; a job table and more moving parts\\
+At-least-once (ack after save) & no job lost when a worker crashes & a crashed job runs again, so its model calls are paid twice\\
+Admission control at 15\,s & the queue stays short; accepted jobs finish in reasonable time & some skiers get a 503 and must retry\\
+Backoff before retry (0.5\,s $\to$ 10\,s) & no busy loop while the DB is down & a job can wait up to $\sim$10\,s after the DB recovers\\
+Per-process answer cache & repeat question in 13\,ms, no model call, no extra service & hit rate drops as API instances are added\\\bottomrule
+\end{tabularx}
+\end{table}
+
+% ------------------------------------------------------------------ 5. Part B resilience
+\clearpage
+\section{Part B: resilience}\label{sec:resilience}
+\presenter{Ishan}
+\keyresult{Final EC2 runs (course mock, 3~jobs/s, 240\,s): \textbf{0 failed jobs in every profile}.
+Under a 40\% slow tail, the failure-rate breaker kept \textbf{94.4\% full answers} where the original
+5-in-a-row rule tripped 9 times and dropped to 55.8\%. In a full outage the breaker opened 7\,s in
+and closed about 7\,s after recovery.}
+
+\begin{table}[H]\centering\small
+\caption{Resilience mechanisms (final settings, \texttt{resilience.py}).}\label{tab:mech}
+\begin{tabularx}{\linewidth}{@{}p{2.6cm}Y@{}}\toprule
+\textbf{Mechanism} & \textbf{Setting}\\\midrule
+Timeout & tools \texttt{TOOL\_TIMEOUT\_MS} = 1500 (connect 500); model \texttt{LLM\_TIMEOUT\_MS} = 2500 (connect 1000), 3 tries, chosen from measurement\\
+Retry & transient errors only, exponential backoff with full jitter; 400s never retried and never counted against a breaker; a stats 404 is not a failure\\
+Deadline & each attempt and each wait must fit in the job's remaining time; no attempt starts with $<$1\,s left\\
+\texttt{Retry-After} & honoured on 429s, clamped to 3\,s, skipped if it would not fit in the remaining time\\
+Circuit breaker & model: opens when $\ge$70\% of calls in the last 10\,s failed (min.\ 10 calls); tools: 5 consecutive failures; both open 5\,s, then one half-open probe\\
+Shared state & breaker transitions written to \texttt{concierge\_breaker\_state}, synced every 500\,ms; other workers adopted them within 1.5\,s in testing\\
+Fallback & model-free answer from the same facts; a short ``try again'' only if no tool answered either\\\bottomrule
+\end{tabularx}
+\end{table}
+
+\textbf{One deadline per job.} Every model call inherits the job's wall-clock deadline instead of
+carrying its own budget, so retries and \texttt{Retry-After} waits stop at the deadline rather than
+running past it, and running out of time is not counted as a breaker failure.
+
+\textbf{Timeout chosen from measurement.} 200 direct calls to the course mock: normal answers p99
+1,599\,ms (max 1,665\,ms), slow ones 6,005--6,521\,ms, nothing in between. 2.5\,s sits 50\% above
+the slowest normal answer. Under the 40\% tail at 1~job/s (laptop, one worker), \textbf{2.5\,s $\times$ 3 tries gave 95.0\%
+full answers and p95 7.2\,s, against 82.8\% and 12.7\,s for 6\,s $\times$ 2}; p50 was unchanged
+(1,553 vs 1,554\,ms), so no normal answer was cut off, and cost per full answer was the same
+(\$1.83 vs \$1.85 per 1K).
+
+\textbf{Failure rate, not a streak.} With 40\% of calls slow, five failures in a row happen by chance
+under concurrency, so a streak rule trips on a model that retries are handling well. Simulation, 30
+seeds of five minutes each:
+
+\begin{table}[H]\centering\small
+\caption{Breaker rule simulation: false trips per five minutes, and time to open in a real outage.}\label{tab:sim}
+\begin{tabular}{@{}lll@{}}\toprule
+Scenario & 5 in a row (original) & $\ge$70\% failed in 10\,s (current)\\\midrule
+40\% slow tail & 5.1 & \textbf{0.3}\\
+30\% rate limited & 1.6 & \textbf{none}\\
+Real outage & opens about 1.7\,s in & opens about 3.3\,s in\\\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[H]\centering\footnotesize\setlength{\tabcolsep}{4pt}
+\caption{\textbf{Final EC2 concierge runs} --- the graded Part B numbers. Current \texttt{main}
+(2.5\,s timeout $\times$ 3, failure-rate breaker), course mock, cache off, 3~jobs/s for 240\,s, one
+worker unless noted.}\label{tab:final}
+\begin{tabular}{@{}lllcll@{}}\toprule
+Run & Full answers & p50 / p95 / p99 & Trips & Queue (after 30\,s) & Cost/1K\\\midrule
+Healthy & 797/797 (100\%) & 1.6 / 2.2 / 2.7\,s & 0 & avg 0.1 & \$1.84\\
+Tail, 40\% at 15\,s & 723/766 (94.4\%) & 9.5 / 18.4 / 21.5\,s & 0 & avg 21.5 (plateau) & \$1.73\\
+Tail, 2 workers & 730/779 (93.7\%) & 1.7 / 8.3 / 9.8\,s & 0 & avg 0.2 & \$1.70\\
+Rate limited, 30\% & 772/794 (97.2\%) & 2.2 / 5.3 / 6.5\,s & 0 & avg 1.4 & \$1.78\\
+Tail, original 5-in-a-row rule & 436/781 (55.8\%) & 4.8 / 11.7 / 14.6\,s & 9 & avg 10.2 & \$1.03\\
+Outage, then recovery & 369/790 (fallback in outage) & 1.1 / 2.7 / 6.6\,s & 15 & avg 0.1 & \$0.85\\\bottomrule
+\end{tabular}
+\end{table}
+
+No job failed in any run; the tail run shed 7 at admission. With one worker all 8 slots stayed busy
+under the tail (longest wait 16.6\,s, a stable plateau); \textbf{a second worker removed the
+queueing} at the same full-answer rate. In the outage the model hung on every call and was restored
+112\,s in: the breaker opened 7\,s after load started, sent one probe after each 5\,s open period,
+and closed on the first probe after recovery, about 7\,s later.
+
+\begin{figure}[H]\centering
+\includegraphics[width=0.74\linewidth]{../images/resilience/breaker_old_vs_new.png}
+\caption{The model breaker under the 40\% / 15\,s tail at 3 jobs/s (Ishan): five-in-a-row rule (left, 9 openings) and failure-rate rule (right, 0 openings). Top: share of failed model attempts in the last 10\,s, open periods shaded. Bottom: full and fallback answers per second.}\label{fig:breaker}
+\end{figure}
+
+\begin{table}[H]\centering\small
+\caption{Resilience tradeoffs.}\label{tab:res-trade}
+\begin{tabularx}{\linewidth}{@{}p{3.3cm}YY@{}}\toprule
+\textbf{Decision} & \textbf{What it buys} & \textbf{What it costs}\\\midrule
+2.5\,s timeout $\times$ 3 tries & 95.0\% vs 82.8\% full answers; p95 7.2 vs 12.7\,s & $\approx$1.5 model attempts per job under the tail; more load on a struggling provider; cost per full answer unchanged (\$1.83 vs \$1.85 per 1K)\\
+Failure-rate model breaker & 0 false trips on EC2 under the tail (vs 9); 94.4\% vs 55.8\% full answers & needs 10 calls in the window before it can open; a slower first reaction than a streak\\
+Shared breaker state & one worker's discovery saves the others N$\times$ the failed calls & a DB table and a 500\,ms sync loop; fails open to per-process behaviour if the sync breaks\\
+Fallback instead of failure & 0 failed jobs, even in a full outage & visibly worse prose; each fallback is flagged \texttt{degraded}\\\bottomrule
+\end{tabularx}
+\end{table}
+
+% ------------------------------------------------------------------ 6. combined + scaling
+\clearpage
+\section{Combined run and scaling}\label{sec:combined}
+\presenter{Nikhil Pawar (combined run); scaling estimate from Prakshi and Ishan}
+\keyresult{With the concierge running on a degraded model next to it, the swipe pipeline held
+\textbf{9,910 vs 9,915 req/s}, p99 \textbf{32 vs 33\,ms}, \textbf{0 errors}. The concierge's
+slowness stayed behind its own queue: 16 shed, 44 degraded, 0 failed.}
+
+\noindent\begin{minipage}[t]{0.56\linewidth}\vspace{0pt}\footnotesize
+\captionof{table}{Swipe API at 10K/s, alone and with the concierge.}\label{tab:combined}
+\begin{tabular}{@{}lll@{}}\toprule
+Swipe API (10K/s) & Swipes only & + concierge\\\midrule
+Throughput & 9,915 req/s & 9,910 req/s\\
+GET p50/p95/p99 & 15/20/33\,ms & 15/20/32\,ms\\
+POST p50/p95/p99 & 15/20/33\,ms & 15/19/32\,ms\\
+Errors & 0 & 0\\
+DB CPU / tx/s & 27\% / 10.5K & 30\% / 10.5K\\\bottomrule
+\end{tabular}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.41\linewidth}\vspace{0pt}\small
+\textbf{Setup} (EC2). The Part~A fleet (pool 32, 10\,s cache, 10M swipes preloaded) at a fixed
+10K req/s; one more host runs the concierge (1 worker, course mock at 40\%-at-15\,s tail) at
+3~jobs/s for 4 minutes, its tools calling the same ALB. ``Swipes only'' is run 2.
+\textbf{Concierge:} 780 jobs, p50/p95/p99 9.3/18.7/21.8\,s, peak queue 56, \$1.92 per 1K
+answers. DB CPU rose 3 points from its reads.
+\end{minipage}
+
+\begin{figure}[H]\centering
+\includegraphics[width=0.85\linewidth]{combined_run.png}
+\caption{Combined run: swipe throughput and latency unchanged while the concierge runs degraded.}\label{fig:combined}
+\end{figure}
+
+\textbf{Scaling to 50,000 concurrent concierge users (estimate, not run).} At one question per user
+per minute that is \textbf{$\sim$830 questions/s} (Prakshi): about \textbf{4,200 jobs in flight}
+(830/s $\times$ $\sim$5\,s), about \textbf{170--350 workers}, about 4,000 DB reads/s just from
+polling, and about \$23,000 an hour in model calls without caching ($\sim$\$0.0077 per job).
+RabbitMQ at 830 messages/s is easy. \textbf{The bottleneck is workers, polling and model cost, not
+the queue.} What changes:
+\begin{itemize}\setlength{\itemsep}{0pt}
+\item \textbf{Pipeline (Prakshi):} autoscale workers on queue \emph{age}, not CPU (workers mostly
+wait); push results (Postgres \texttt{LISTEN/NOTIFY} or Redis pub/sub, then SSE) instead of polling;
+a shared Redis answer cache; precompute recaps off-peak; a global limit on model calls with fallback
+answers, under the provider's rate limit; PgBouncer, a quorum queue and a dead-letter queue.
+\item \textbf{Resilience (Ishan):} (1) \emph{shared breaker state} becomes essential, or hundreds of workers
+each spend $\geq$7 failed calls rediscovering one outage; (2) a \emph{fleet-wide retry budget} (e.g.\ $\leq$20\,\% extra
+calls) and a shared limiter for the provider's quota, so retries cannot become a storm; (3) the timeout
+\emph{follows the rolling p99} of normal answers instead of a constant; (4) breaker decisions \emph{per provider
+and region}. Under a 40\,\% tail, retries add $\sim$1.5 model attempts per job.
+\end{itemize}
+
+% ------------------------------------------------------------------ 7. AI usage
+\section{AI usage}\label{sec:ai}
+Verbatim statements: Appendix~\ref{app:ai}. \textbf{Nikhil}: JMeter, deploys, runs, a blind baseline
+review; caught a ``10K/s'' run that was not rate-limited. \textbf{Preethi}: concierge JMeter plan, plots,
+load-test prose; its first plan was wrong until run. \textbf{Prakshi}: failure tests, the publish-error
+fix; kept a per-process cache over its Redis idea. \textbf{Ishan}: resilience fixes, timeout and breaker experiments, EC2 runs and plots; caught a commit that staged generated files and report timings that did not match the breaker logs.
+
+% ================================================================== appendices
+\clearpage
+\appendix
+\sloppy
+\renewcommand{\sectionmark}[1]{\markright{Appendix \thesection.\ #1}}
+
+\section{Detailed reports in the repository}\label{app:parta}\label{app:baseline}\label{app:preethi}
+The main body is what we present. Everything behind it lives in the repository (links are clickable):
+\begin{table}[H]\centering\small
+\begin{tabularx}{\linewidth}{@{}Yl>{\raggedright\arraybackslash}p{6.2cm}@{}}\toprule
+Detail & Owner & File\\\midrule
+Part A: full report, every run, method and problems found & Nikhil & \href{https://github.khoury.northeastern.edu/nikhilpawar06/skitrak-a4/blob/main/report/sources/part-a/nikhil-report.pdf}{\nolinkurl{report/sources/part-a/nikhil-report.pdf}}\\
+Part A: baseline selection (blind comparison of the four A3 designs) & Nikhil & \href{https://github.khoury.northeastern.edu/nikhilpawar06/skitrak-a4/blob/main/report/sources/part-a/baseline-selection.pdf}{\nolinkurl{report/sources/part-a/baseline-selection.pdf}}\\
+Part A: all JMeter runs (one row per run) & Nikhil & \href{https://github.khoury.northeastern.edu/nikhilpawar06/skitrak-a4/blob/main/load-tests/jmeter/results/runs.csv}{\nolinkurl{load-tests/jmeter/results/runs.csv}}\\
+Combined run: setup, tables, data folders & Nikhil & \href{https://github.khoury.northeastern.edu/nikhilpawar06/skitrak-a4/blob/main/report/sources/combined-run.md}{\nolinkurl{report/sources/combined-run.md}}\\
+Part B agent: tools, retrieval, loop, budget, recap, overload, load campaign on both mocks, cost model & Preethi & \href{https://github.khoury.northeastern.edu/nikhilpawar06/skitrak-a4/blob/main/report/sources/final/appendix/report_preethi.pdf}{\nolinkurl{report/sources/final/appendix/report_preethi.pdf}}\\
+Part B async pipeline: job states, fixes, settings, 50K estimate & Prakshi & \href{https://github.khoury.northeastern.edu/nikhilpawar06/skitrak-a4/blob/main/report/sources/partb-async_prakshi.md}{\nolinkurl{report/sources/partb-async_prakshi.md}}\\
+Resilience: full section (design, timeout measurement, breaker simulation, final runs, tradeoffs) & Ishan & \href{https://github.khoury.northeastern.edu/nikhilpawar06/skitrak-a4/blob/main/report/sources/part-b-resilience_ishan.tex}{\nolinkurl{report/sources/part-b-resilience_ishan.tex}}\\
+Resilience: final EC2 run folders, breaker samples, SUMMARY.txt & Ishan & \href{https://github.khoury.northeastern.edu/nikhilpawar06/skitrak-a4/blob/main/load-tests/resilience/final_ec2/README.md}{\nolinkurl{load-tests/resilience/final_ec2/README.md}}\\
+Concierge design notes (incl. resilience) & Preethi, Ishan & \href{https://github.khoury.northeastern.edu/nikhilpawar06/skitrak-a4/blob/main/concierge/README.md}{\nolinkurl{concierge/README.md}}\\
+\bottomrule\end{tabularx}\end{table}
+
+\clearpage
+\section{AI usage statements (verbatim)}\label{app:ai}
+\subsection*{D.1 Nikhil Pawar (Part A)}
+\input{appendix/nikhil-ai-usage.tex}
+\subsection*{D.2 Preethi Gajawada (Part B: agent, retrieval, load-test harness)}
+\input{appendix/AI_USAGE_preethi.tex}
+\subsection*{D.3 Prakshi Agrawal (Part B: async pipeline)}
+\input{appendix/AI_USAGE_prakshi.tex}
+\subsection*{D.4 Ishan Chaudhary (Part B: resilience)}
+\input{appendix/AI_USAGE_ishan.tex}
+
+\end{document}

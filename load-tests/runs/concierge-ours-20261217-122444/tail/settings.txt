@@ -1,0 +1,9 @@
+profile     tail
+mock        ours  http://localhost:9000
+mockConfig  {"tail_rate": 0.4, "tail_latency_ms": 15000, "rate_limit_rate": 0.0, "error_rate": 0.0}
+planner     llm
+api         http://localhost:8090
+workers     8094 
+started     2026-12-17T20:30:28Z
+jmeterArgs  -Jthreads=96 -Jrate=240 -Jduration=300 -Jrampup=30 -Jskiers=2000 -Jresorts=3 -Jdays=1
+commit      65c7bb0

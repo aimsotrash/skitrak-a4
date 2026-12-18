@@ -1,0 +1,55 @@
+% CS6650 Assignment 4, Part B -- standalone report.
+% Preethi Gajawada. Contains only my own work; Part A and the load tests are other authors'.
+% Body lives in part-b-concierge.tex, which is also \input-able into a combined group report.
+%   tectonic report_preethi.tex
+\documentclass[10pt]{article}
+\usepackage[margin=0.75in]{geometry}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{enumitem}
+\usepackage{amsmath}
+\usepackage{caption}
+\usepackage[compact]{titlesec}
+\usepackage[hidelinks]{hyperref}
+\usepackage{verbatim}
+\setlist{nosep,leftmargin=*}
+\setlength{\parskip}{3pt}
+\setlength{\parindent}{0pt}
+\setlength{\emergencystretch}{1em}
+\clubpenalty=10000
+\widowpenalty=10000
+\captionsetup{font=footnotesize,skip=2pt}
+
+\begin{document}
+\begin{center}
+{\Large\bfseries CS6650 Assignment 4 --- Part B: The SkiTrak Concierge}\\[4pt]
+Preethi Gajawada \quad | \quad December 2026
+\end{center}
+
+\vspace{2pt}
+\begingroup\small\sloppy
+\textbf{Repository.} \url{https://github.khoury.northeastern.edu/nikhilpawar06/skitrak-a4}, branch
+\texttt{preethi}. My work: \texttt{/concierge} (the agent loop, the tool wrappers, retrieval and
+the vector store, context assembly, the recap agent, the job store, overload control, the cost
+model, tests and scripts), \texttt{/tools/mock-llm} (a controllable OpenAI-shaped model) and the
+vendored course mock beside it, the end-to-end JMeter harness in \texttt{load-tests/jmeter},
+\texttt{ResortServlet.java} in \texttt{server-v3} (the resort leaderboard endpoint, new in A4)
+with its \texttt{web.xml} mapping, and \texttt{deployment/local} (the Compose stack).
+
+\textbf{Scope.} This report covers only Part B, and only the parts of it that are mine. The
+Assignment~3 baseline it builds on is Nikhil Pawar's, and Part~A optimization is reported
+separately. Two pieces of Part~B belong to others and are deliberately absent here even though
+this code calls into them: the \textbf{async pipeline} (Prakshi Shah) and the \textbf{resilience
+layer} --- timeouts, retries and the circuit breaker (Ishan). Where the measurements below depend
+on those mechanisms, as the load tests do, the dependency is named rather than the mechanism
+claimed. Design notes behind this summary are in \texttt{concierge/README.md}.
+\endgroup
+
+% the body is written as a section of a combined report, so it would otherwise start at 6.
+% Standalone, it is the only section: number it 1. The cross-references inside it are \ref,
+% so they follow automatically.
+\setcounter{section}{0}
+\input{part-b-concierge}
+
+\end{document}

@@ -1,0 +1,212 @@
+% ===================== PART B: RESILIENCE (Ishan Chaudhary) =====================
+% \input from the group report's Part B. Needs booktabs, array and graphicx; figures in images/resilience/.
+% Data: load-tests/resilience/ (timeout comparison) and load-tests/resilience/final_ec2/ (final runs).
+
+\subsection{Resilience: the model as a failing dependency}\label{sec:pb-resilience}
+
+The concierge depends on a model that answers in about a second when healthy, and that the
+assignment's degraded profiles make far slower or rate limited. The resilience layer, my part of
+Part B, decides how long a job waits for the model, when it tries again, when it stops calling it
+altogether, and what the skier receives instead. Every model and tool call goes through it. Its
+settings were chosen from measurement, and its behaviour was verified on EC2 under every degraded
+profile and a full outage. Retried tool calls are safe because both SkiTrak tools are reads and each
+runs at most once per job; repeated submissions are deduplicated by the job's idempotency key.
+
+\begin{center}\footnotesize\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{0.95in}>{\raggedright\arraybackslash}p{2.15in}>{\raggedright\arraybackslash}p{2.05in}@{}}
+\toprule
+\textbf{Mechanism} & \textbf{Setting} & \textbf{Why} \\
+\midrule
+Timeout & model 2.5\,s (connect 1\,s); tools 1.5\,s
+  & 50\,\% above the slowest normal model answer, measured \\[2pt]
+Retry & 3 tries, full-jitter exponential backoff (model from 250\,ms, tools from 100\,ms)
+  & slowness is random per call, so a fresh try is usually fast; jitter keeps workers from retrying in step \\[2pt]
+Job deadline & every attempt and every wait must fit the job's remaining time; no attempt starts with
+  less than 1\,s left & retries can never push a job past its deadline \\[2pt]
+\texttt{Retry-After} & honoured on 429s, capped at 3\,s, skipped if the wait would not fit
+  & a 429 is a scheduling hint, not a reason to keep calling \\[2pt]
+Model breaker & opens when at least 70\,\% of calls in the last 10\,s failed (minimum 10); open 5\,s;
+  one half-open probe & stays closed on a slow but working model, opens within seconds of an outage \\[2pt]
+Tool breakers & 5 consecutive failures, open 5\,s & a SkiTrak service fails all at once \\[2pt]
+Fallback & when the breaker is open or every try fails, the answer is composed from the tool results
+  without the model and marked degraded & a failing model costs the skier prose, not an answer \\
+\bottomrule
+\end{tabular}\end{center}
+
+\paragraph{One deadline per job.} Each model call receives the job's remaining time, so an attempt
+gets the smaller of \texttt{LLM\_TIMEOUT\_MS} and the time left, and a retry or \texttt{Retry-After}
+wait that cannot finish in time is skipped rather than slept. Without this rule retries stack: against
+a slow mock, a call allowed 3\,s took 7.1\,s and one allowed 5\,s took 10.8\,s; with it they return
+in 3.3\,s and 5.0\,s, the remaining 0.3\,s being HTTP client overhead. No attempt starts
+with less than 1\,s left, because it could only time out and be miscounted as a model failure, and
+skipped attempts are not charged to the breaker.
+
+\paragraph{A breaker that measures a rate, not a streak.} When 40\,\% of calls are slow, five
+failures in a row happen by chance under concurrency, so a five-in-a-row rule keeps opening on a
+model that retries are handling well and hands skiers the fallback for no reason. The model breaker
+therefore opens only when at least 70\,\% of the calls in the last 10\,s failed, with a minimum of
+10 calls, then stays open 5\,s and admits one half-open probe. The threshold came from a simulation
+(30 seeds of five minutes each, three model attempts per second):
+
+\begin{center}\footnotesize
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+\textbf{Rule} & \textbf{False trips / 5 min} & \textbf{Time open} & \textbf{Trips, 30\,\% 429s} & \textbf{Outage detected} \\
+ & \textbf{(40\,\% tail)} & & & \\
+\midrule
+5 consecutive & 5.1 & 8.5\,\% & 1.6 & 1.7\,s \\
+50\,\% over 10\,s, min 20 & 10.1 & 16.8\,\% & -- & -- \\
+60\,\% over 10\,s, min 20 & 2.1 & -- & -- & -- \\
+\textbf{70\,\% over 10\,s, min 10} & \textbf{0.3} & \textbf{0.4\,\%} & \textbf{0} & \textbf{3.3\,s} \\
+\bottomrule
+\end{tabular}\end{center}
+
+I first considered 50\,\%, the default in common breaker libraries; it was worse than five in a
+row. Those defaults assume failures are rare, whereas here 40\,\% failures is the condition
+the system is asked to survive, so the threshold has to sit well above it while still opening
+within seconds of a real outage, when failures approach 100\,\%. The tool breakers keep the
+five-in-a-row rule, because a SkiTrak service fails all at once. Two rules keep the breaker's state
+correct under concurrency: a half-open probe always frees its slot, even when it ends in a 4xx or is
+cancelled, since otherwise one bad probe would block every later call; and a result from a call that
+started before the breaker last changed state is ignored, since otherwise a slow success from before
+an outage could close it early. A 4xx is counted but never trips a breaker: it is our bug, not
+evidence that the dependency is unwell.
+
+\paragraph{The timeout, chosen from measurement.} 200 direct calls to the course mock on its
+defaults (16 at a time) split into two groups with nothing between them: 192 normal answers, the
+slowest at 1,665\,ms, and 8 slow ones at 6,005--6,521\,ms. A 2.5\,s timeout sits 50\,\% above the
+slowest normal answer. A retry then helps because the mock's slowness is decided afresh for every
+call, so abandoning a slow call and asking again is usually faster than waiting: with a 40\,\% tail,
+all attempts are slow 16\,\% of the time with two tries and 6.4\,\% with three. Both settings were
+then compared through the whole pipeline under the 40\,\% / 15\,s tail, at an identical one job per
+second for 240\,s, answer cache off (laptop, one worker):
+
+\begin{center}\footnotesize
+\begin{tabular}{@{}lcc@{}}
+\toprule
+ & \textbf{6\,s timeout, 2 tries} & \textbf{2.5\,s timeout, 3 tries} \\
+\midrule
+Full answers & 212 / 256 (82.8\,\%) & \textbf{245 / 258 (95.0\,\%)} \\
+Job time p50 / p95 / p99 & 1,554 / 12,702 / 12,761\,ms & 1,553 / \textbf{7,189} / 8,651\,ms \\
+Cost per 1K answers / per 1K full answers & \$1.53 / \$1.85 & \$1.74 / \$1.83 \\
+Breaker trips & 0 & 0 \\
+\bottomrule
+\end{tabular}\end{center}
+
+The unchanged p50 shows the shorter timeout never cut off a normal answer. Cost per answer rises
+only because more jobs receive a model-written answer; per full answer it is the same. The model
+breaker recorded 147 failures in 392 attempts (37.5\,\%) and correctly stayed closed. 2.5\,s and
+three tries are now the defaults.
+
+\paragraph{Evidence on the final code.} The final runs used EC2, with the stack on one m5.large
+in us-west-2 and JMeter on a laptop: course mock, answer cache off, 3 jobs per second for 240\,s per
+run, one worker unless noted. Data and a run-by-run summary are in
+\texttt{load-tests/resilience/final\_ec2/}.
+
+\begin{center}\footnotesize\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+\textbf{Run} & \textbf{Full answers} & \textbf{p50 / p95 / p99 (s)} & \textbf{Breaker} & \textbf{Queue} & \textbf{\$ / 1K} \\
+\midrule
+Healthy & 797 / 797 (100\,\%) & 1.6 / 2.2 / 2.7 & closed & 0.1 & 1.84 \\
+Tail, 40\,\% at 15\,s & 723 / 766 (94.4\,\%) & 9.5 / 18.4 / 21.5 & closed & 21.5 & 1.73 \\
+Tail, two workers & 730 / 779 (93.7\,\%) & 1.7 / 8.3 / 9.8 & closed & 0.2 & 1.70 \\
+Rate limited, 30\,\% & 772 / 794 (97.2\,\%) & 2.2 / 5.3 / 6.5 & closed & 1.4 & 1.78 \\
+Tail, five-in-a-row rule & 436 / 781 (55.8\,\%) & 4.8 / 11.7 / 14.6 & 9 openings & 10.2 & 1.03 \\
+Outage, then recovery & 369 / 790$^{*}$ & 1.1 / 2.7 / 6.6 & open 112\,s & 0.1 & 0.85 \\
+\bottomrule
+\end{tabular}\\[2pt]
+{\scriptsize Queue: average depth after the first 30\,s. $^{*}$Full answers after recovery; fallback during the outage.}
+\end{center}
+
+No job failed in any run; the only rejections were 7 requests (0.9\,\%) refused by admission
+control (the oldest queued job had waited over 15\,s) in the one-worker tail run. The full-answer rates match the retry arithmetic
+(93.6\,\% and 97.3\,\% predicted for three tries at 40\,\% and 30\,\% failures), and the breaker
+never opened on a degraded but working model: under the tail, 39\,\% of attempts failed, well below
+70\,\%. With one worker the tail run is capacity-bound: all eight job slots stay busy, jobs wait up
+to 17\,s in the queue and p50 rises to 9.5\,s. A second worker removes the queueing at the same
+answer quality (p50 1.7\,s); the remaining p95 is the jobs that needed all three tries. The load
+campaign in the agent section was measured with a 6\,s timeout and the five-in-a-row rule and is
+labelled as such there; the like-for-like comparison of the two rules is
+the pair of tail runs above.
+
+Figure~\ref{fig:pb-breaker-compare} shows why the breaker counts a rate. Under the same tail, a
+five-in-a-row rule opened nine times in four minutes (one episode lasted 46\,s, because a probe
+fails whenever it lands on a slow call), and every job arriving while it was open went straight to the
+fallback, so only 56\,\% of skiers received the model's answer; it looks faster and cheaper only because
+skipped model calls cost no time or tokens. Figure~\ref{fig:pb-breaker-outage} shows a real outage:
+with every model call hanging, the breaker opened 7\,s after the load started (it needs 10 failed
+calls, each known only after its 2.5\,s timeout), sent one probe after each 5\,s open period, and
+closed on the first probe after the model was restored, about 7\,s later. Meanwhile only 29 model calls timed out and the queue stayed empty, where three
+2.5\,s attempts per job would have needed about 2,500 worker-seconds in two minutes.
+
+\begin{figure}[t]\centering
+\includegraphics[width=\linewidth]{images/resilience/breaker_old_vs_new.png}
+\caption{The model breaker under the 40\,\% / 15\,s tail at 3 jobs/s: five-in-a-row rule (left) and
+failure-rate rule (right). Top: share of failed model attempts in the last 10\,s, with the breaker's
+open periods shaded. Bottom: full and fallback answers per second (5\,s mean).}
+\label{fig:pb-breaker-compare}
+\end{figure}
+
+\begin{figure}[t]\centering
+\includegraphics[width=\linewidth]{images/resilience/breaker_outage.png}
+\caption{Outage and recovery: every model call hangs from the start of the load until the mock is
+restored at 112\,s. The breaker opens at 7\,s, sends a probe after each 5\,s open period (amber), and
+closes about 7\,s after recovery; skiers receive the fallback answer at once in the meantime. The regular waves in the
+answer rate come from JMeter's pacing (96 threads at 3 jobs/s).}
+\label{fig:pb-breaker-outage}
+\end{figure}
+
+Every breaker transition is logged with the failure rate that caused it, and the worker exports
+counters for permanent errors, retries skipped for lack of time, and attempts per call; the figures
+are drawn from a per-second sample of those (\texttt{report/plot\_breaker\_timeline.py},
+\texttt{report/plot\_breaker\_compare.py}).
+
+\paragraph{Tradeoffs.}
+
+\begin{center}\footnotesize\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{1.35in}>{\raggedright\arraybackslash}p{1.85in}>{\raggedright\arraybackslash}p{1.9in}@{}}
+\toprule
+\textbf{Decision} & \textbf{What it buys} & \textbf{What it costs} \\
+\midrule
+Breaker on a failure rate
+  & almost no false trips under a 40\,\% tail or 30\,\% 429s
+  & an outage takes longer to detect (3.3\,s instead of 1.7\,s in simulation; 7\,s in the EC2
+    outage, since each failure is known only after its timeout), and a quiet worker needs 10 calls
+    before it can decide (offset by the shared breaker state) \\[2pt]
+Short timeout, three tries
+  & 95\,\% full answers instead of 83\,\%; p95 7.2\,s instead of 12.7\,s
+  & 1.5 model attempts per job under the tail, extra load on a struggling provider, and a real
+    provider may still bill an abandoned generation \\[2pt]
+Answer quality before cost under a degraded model
+  & most skiers keep the model's answer when the model is slow but working
+  & under the same tail a five-in-a-row rule cost \$1.03 instead of \$1.73 per 1K, but only 56\,\% of
+    skiers got the model's answer; that saving now applies only to real outages (\$0.85 per 1K) \\[2pt]
+429s count as failures
+  & one signal for ``the model is not answering''
+  & a provider rejecting 70\,\%+ of calls is treated as down, although it would serve slowly \\[2pt]
+Skip a retry that cannot finish
+  & the deadline is a hard limit; no attempt is wasted
+  & a job can fall back with time left that a shorter attempt might have used \\[2pt]
+Fall back to fresh facts, never a cached answer
+  & the numbers in an answer are always current
+  & if the model and the tools are both down, the skier is told to try again rather than given an
+    older answer \\
+\bottomrule
+\end{tabular}\end{center}
+
+\paragraph{Serving 50,000 concurrent skiers.} Fleet size for the 50,000-user target (about 830
+jobs per second at one question per skier per minute) is estimated in the async pipeline section. Two
+of these measurements feed that estimate: with the course mock, one worker saturated just under 3
+jobs per second under the tail while two kept the queue empty, and under a 40\,\% tail retries make about
+1.5 model attempts per job, so the provider sees half as many calls again as there are jobs. Four
+things in the resilience layer change at that size. (1)~Shared breaker state becomes essential:
+without it, each of hundreds of workers would spend at least 7 failed calls rediscovering the same
+outage, each a full timeout if the model hangs; with it, the first worker's decision reaches the others
+within the 500\,ms sync. (2)~Retries need a fleet-wide budget (for example at most 20\,\% extra calls)
+and a shared limiter for the provider's quota, so that per-worker retries cannot add up to a retry
+storm against an overloaded provider. (3)~The timeout should follow the rolling p99 of normal answers
+rather than a constant, because a real model's latency drifts with prompt size and provider load, and
+a planning agent that makes several model calls per job needs the per-call timeout to fit within the
+job deadline several times over. (4)~Breaker decisions should be made per provider and region, so one
+degraded endpoint does not send the whole fleet to the fallback.

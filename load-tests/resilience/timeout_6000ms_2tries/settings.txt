@@ -1,0 +1,9 @@
+profile     tail
+mock        course  http://localhost:9001
+mockConfig  MOCK_LLM_TAIL_RATE=0.4 MOCK_LLM_TAIL_LATENCY_MS=15000 MOCK_LLM_RATE_LIMIT_RATE=0.0 MOCK_LLM_ERROR_RATE=0.0
+planner     deterministic
+api         http://localhost:8090
+workers     8093 
+started     2026-12-17T21:29:30Z
+jmeterArgs  -Jrate=60 -Jthreads=24 -Jduration=240
+commit      29c5593

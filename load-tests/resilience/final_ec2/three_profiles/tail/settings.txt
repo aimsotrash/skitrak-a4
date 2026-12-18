@@ -1,0 +1,9 @@
+profile     tail
+mock        course  http://EC2_IP:9001
+mockConfig  MOCK_LLM_TAIL_RATE=0.4 MOCK_LLM_TAIL_LATENCY_MS=15000 MOCK_LLM_RATE_LIMIT_RATE=0.0 MOCK_LLM_ERROR_RATE=0.0
+planner     deterministic
+api         http://EC2_IP:8090
+workers     8092 
+started     2026-12-18T01:48:23Z
+jmeterArgs  -Jrate=180 -Jthreads=96 -Jduration=240
+commit      17b1459

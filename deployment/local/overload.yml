@@ -1,0 +1,21 @@
+# Tightened overload thresholds, for demonstrating the mechanisms the normal settings rarely reach.
+#
+#   docker compose -f docker-compose.yml -f overload.yml up -d
+#   python3 concierge/scripts/evidence.py shed
+#   docker compose up -d                     # back to the defaults
+#
+# The defaults (shed at 15 s of queue age, skip the model at 45 s) are deliberately slack: the
+# saturation run never reached either, because the adaptive planner absorbed the whole overload
+# before the queue got that old. That is the right production behaviour and the wrong thing for a
+# report, which has to show the mechanisms actually working rather than assert they would. These
+# values move the thresholds down to where a 30-second experiment can reach them. Nothing else
+# changes, so what is observed is the real code path on the real stack.
+services:
+  concierge-api:
+    environment:
+      ADMISSION_MAX_QUEUE_WAIT_S: "2"
+      ADMISSION_SAMPLE_MS: "250"
+  concierge-worker:
+    environment:
+      ADMISSION_MAX_QUEUE_WAIT_S: "2"
+      JOB_STALE_S: "6"

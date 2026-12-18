@@ -1,0 +1,65 @@
+% The resilience layer, lifted out of part-b-concierge.tex.
+%
+% Not \input by report_preethi.tex: the breaker, timeout and retry layer is Ishan's deliverable
+% and he reports it, so this standalone report does not claim it. Kept here, unchanged, so a
+% combined group report can \input it in the right place, and so the measured degradation table
+% is not lost.
+%
+% Defines \label{sec:pb-resilience}. Anything \ref-ing that label must either \input this file
+% or not refer to it - part-b-concierge.tex and part-b-loadtest.tex were adjusted accordingly.
+
+\subsection{Resilience}\label{sec:pb-resilience}
+
+\begin{center}\footnotesize\setlength{\tabcolsep}{5pt}
+\begin{tabular}{@{}l>{\raggedright\arraybackslash}p{3.9in}@{}}
+\toprule
+\textbf{Mechanism} & \textbf{Setting} \\
+\midrule
+Timeout & tools \texttt{TOOL\_TIMEOUT\_MS} = 1500 (connect 500); model \texttt{LLM\_TIMEOUT\_MS} = 6000 \\
+Retry + backoff & full-jitter exponential, transient only; \texttt{Retry-After} honoured when given \\
+Circuit breaker & per tool and for the model; 5 consecutive failures $\to$ open 5\,s $\to$ one half-open probe \\
+Breaker state & shared across worker processes via \texttt{concierge\_breaker\_state}, polled every 500\,ms \\
+Fallback & cached answer, then a templated answer from the same facts, with no model call \\
+\bottomrule
+\end{tabular}\end{center}
+
+Full jitter rather than fixed backoff because synchronized retries from a worker pool re-create the
+overload that caused the failure. \textbf{The model timeout is set below the degraded tail on
+purpose}: with a 15\,s tail and a 6\,s timeout, a tail request is abandoned at six seconds instead
+of occupying a worker for fifteen --- the difference between a queue that drains and one that grows
+without bound. The price is that those six seconds buy nothing, which is exactly why a breaker is
+needed as well: timeouts and retries are per-request, and only the breaker bounds \emph{aggregate}
+damage.
+
+\textbf{The breaker is shared between processes, not just within one.} A module-level breaker is
+per \emph{process}, so $N$ workers each burn their own five timeouts to discover one fact: 5 wasted
+calls at one worker, 100 at twenty. The first worker to open now publishes and the others adopt.
+The hot path never touches the database (only transitions are written; readers poll on a timer);
+the remaining window is carried over rather than restarted, so an adopter reopens when the
+discoverer would have; and it \textbf{fails open} --- any error in the sync leaves every local
+breaker as it was, so the worst case is the old per-process behaviour.
+
+\paragraph{Measured degradation.} 80 runs at concurrency 8 per profile, against the mock with
+faults injected.
+
+\begin{center}\footnotesize\setlength{\tabcolsep}{5pt}
+\begin{tabular}{@{}lrrrlrr@{}}
+\toprule
+\textbf{Profile} & \textbf{p50} & \textbf{p95} & \textbf{Degraded} & \textbf{Breaker} & \textbf{Cost/1K} & \textbf{Failed} \\
+\midrule
+healthy & 4{,}004\,ms & 5{,}170\,ms & 0 / 80 & closed, 0 trips & \$8.52 & \textbf{0} \\
+40\% tail @ 15\,s & \textbf{2\,ms} & 13{,}735\,ms & 76 / 80 & \textbf{2 trips, 360 refused} & \textbf{\$0.53} & \textbf{0} \\
+30\% rate limited & 5{,}057\,ms & 6{,}874\,ms & 3 / 80 & \textbf{closed, 0 trips} & \$7.90 & \textbf{0} \\
+\bottomrule
+\end{tabular}\end{center}
+
+Three things in that table are the result. \textbf{A p50 of 2\,ms under the worst fault}: once the
+breaker opens, the fallback answers from already-gathered tool results with no model call --- a
+shorter answer, still correct, in single-digit milliseconds; the 13.7\,s p95 belongs to requests
+that went through before it opened. \textbf{Cost fell 16$\times$ during the outage}, because the
+mock received 54 requests instead of 400 --- the breaker refused 360 calls that would each have
+burned a 6\,s timeout, making a breaker a cost control as much as a latency control. And
+\textbf{the breaker correctly stayed closed under rate limiting}: a 429 with \texttt{Retry-After} is
+a scheduling instruction, not a failure, and tripping on it would convert a slow dependency into an
+unavailable one. \textbf{Zero failed jobs in all three profiles} --- the system degrades answer
+quality, it does not drop work.

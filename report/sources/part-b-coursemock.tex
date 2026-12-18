@@ -1,0 +1,100 @@
+% ===================== PART B: THE SAME LOAD, THE COURSE'S MOCK =====================
+% \input from part-b-concierge.tex, between part-b-loadtest and part-b-cost.
+%
+% load-tests/runs/concierge-course-20261217-130549, same plan, same load, same seeded
+% population as concierge-ours-20261217-122444. Only the model behind the agent differs.
+
+\subsection{The same load against the course's mock}\label{sec:pb-coursemock}
+
+The assignment ships a mock, and these are the runs that use it: the same plan, the same 4/s for
+300\,s, the same seeded population, the same three fault profiles. Only the model behind the agent
+changes --- and with it, because the course mock never returns a tool call, the planner
+(\S\ref{sec:pb-loadtest}). The deterministic planner calls stats, the leaderboard and retrieval in
+order and leaves the model to compose, so the evidence behind each answer is real and exactly
+\textbf{one} model call is spent per job instead of the 2.18 our mock's planner spends.
+
+\begin{center}\footnotesize\setlength{\tabcolsep}{4.5pt}
+\begin{tabular}{@{}lrrrrrrr@{}}
+\toprule
+& \multicolumn{2}{c}{\textbf{healthy}} & \multicolumn{2}{c}{\textbf{40\,\% tail @ 15\,s}}
+& \multicolumn{2}{c}{\textbf{30\,\% rate limited}} \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}\cmidrule(lr){6-7}
+& ours & course & ours & course & ours & course \\
+\midrule
+p50 (ms)            & 4{,}082 & \textbf{1{,}040} & 525 & 1{,}535 & 7{,}104 & \textbf{1{,}534} \\
+p95 (ms)            & 7{,}097 & \textbf{1{,}542} & 21{,}842 & 24{,}965 & 12{,}239 & \textbf{2{,}561} \\
+p99 (ms)            & 8{,}127 & 1{,}547 & 43{,}926 & 30{,}885 & 15{,}233 & 2{,}586 \\
+Shed                & 0 & 0 & 190 & 245 & 0 & 0 \\
+Degraded            & 0 & 0 & 816/983 & 600/963 & 237/1{,}193 & 223/1{,}231 \\
+Calls per answer    & 2.18 & \textbf{1.00} & 0.30 & 0.38 & 1.24 & 0.81 \\
+Cost per 1K         & \$4.69 & \textbf{\$2.01} & \$0.70 & \$0.76 & \$3.18 & \$1.64 \\
+Peak queue depth    & 25 & \textbf{1} & 64 & 58 & 49 & \textbf{7} \\
+Peak oldest wait    & 5.2\,s & \textbf{0.2\,s} & 44.2\,s & 28.3\,s & 10.5\,s & 1.1\,s \\
+Failed              & 0 & 0 & 0 & 0 & 0 & 0 \\
+\bottomrule
+\end{tabular}\end{center}
+
+\paragraph{The headline is the queue, not the latency.} Against the course mock a healthy run
+peaks at a queue depth of \textbf{one}, with the oldest job never having waited more than
+0.2\,s. Against ours the same offered load sawtooths to 25 and 5.2\,s. One model call per job at
+roughly a second of service time puts 4/s so far inside capacity that the asynchronous pipeline
+has almost nothing to absorb: no backlog forms, admission never looks like refusing, and the
+overload control has no pressure to react to. \textbf{At the assignment's own load, against the
+assignment's own mock, most of Part B's machinery does not get exercised.} That is not a defect in
+either mock. It is the reason both sets of runs are reported: ours is the configuration in which
+the queue, the shedding and the adaptive planner can be observed at all.
+
+\paragraph{Rate limiting is where the two diverge most.} 30\,\% of calls refused costs the course
+mock p95 2{,}561\,ms against our 12{,}239\,ms --- about a fifth of the damage --- and its queue
+peaks at 7 rather than 49. The mechanism is arithmetic: a 429 can only be suffered by a call that
+happens, and ours makes 2.18 calls per answer to the course mock's 1.00, so at the same refusal
+rate ours absorbs 708 rejections and 554 retries where the course mock sees 444 and 346. Fewer
+calls is fewer chances to be throttled. \emph{The configuration the assignment ships is the
+gentler test of the retry path, not the harsher one}, which is worth saying plainly before a
+reader assumes the graded numbers are the demanding ones.
+
+\paragraph{The slow tail is where they converge.} p95 24{,}965\,ms against our 21{,}842\,ms, and
+the course mock is if anything slightly worse. One stalled call is enough to ruin a job's latency
+whether the job makes one call or three, so halving the call count does not halve the exposure.
+Both shed (245 against 190), both degrade heavily (62\,\% against 83\,\%), and neither loses a
+job. The interesting asymmetry is at p99, where ours reaches 43.9\,s against the course mock's
+30.9\,s: more calls per job means more opportunities to be stalled \emph{twice}.
+
+\paragraph{The cost model transfers exactly.} Cost per call is \$0.002017 against our \$0.002154,
+a 6\,\% difference attributable to prompt shape --- so essentially the \textbf{entire} cost gap
+between the two mocks is call count, 1.00 against 2.18. That is the factoring of
+\S\ref{sec:pb-cost} doing what it claims: the levers move calls per answer, and the price of a
+call is held still by the context budget regardless of which model answers.
+
+\begin{figure}[!htbp]\centering
+  \needsfig{p3a-async/queue_depth_course.png}{\textwidth}
+  \caption{The same figure as Figure~\ref{fig:pb-queue-depth}, against the course mock, at the
+  same offered load. The healthy column is the point: the backlog never exceeds one job and the
+  oldest wait never exceeds 0.2\,s, where our mock's healthy column sawtooths to 25 and 5.2\,s.
+  Rate limiting (right) barely disturbs it. Only the slow tail (centre) builds a backlog worth
+  the name, and only there does the oldest wait cross the 15\,s admission limit.}
+  \label{fig:pb-queue-course}
+\end{figure}
+
+\begin{figure}[!htbp]\centering
+  \needsfig{p3a-async/jmeter_latency_course.png}{\textwidth}
+  \caption{End-to-end latency against the course mock, drawn the same way as
+  Figure~\ref{fig:pb-latency-ba}. Healthy (left) is a band roughly 500\,ms wide around one second
+  --- one model call of 800\,ms plus 400\,ms of jitter, and almost nothing else. Rate limiting
+  (right) lifts it by about half a second, the cost of a retry on the 30\,\% of calls that are
+  refused, and keeps its shape. The slow tail (centre) is the only column that looks like the
+  corresponding one for our mock: the same split population, the same crosses along the top where
+  admission refused 245 requests.}
+  \label{fig:pb-latency-course}
+\end{figure}
+
+\paragraph{Two predictions this run overturned.} Both were mine, made from an earlier course-mock
+run that used the unseeded population described in \S\ref{sec:pb-cost}, and both are recorded
+because the corrected run disagreed. I expected the cost gap between the mocks to \emph{narrow} on
+real data, since longer prompts should penalise whichever model is cheaper per call; it widened
+instead, from 1.9$\times$ to 2.3$\times$, because the gap is call count and real data raises the
+price of each call on both sides roughly equally. And I expected rate limiting to leave the course
+mock's median untouched, which is what the broken run had shown --- 1{,}531\,ms against a healthy
+1{,}523\,ms. On seeded data it moves the median by 47\,\%, 1{,}040\,ms to 1{,}534\,ms. The claim
+that survives is only the comparative one: rate limiting hurts the course mock far less than it
+hurts ours. ``Essentially untouched'' was an artefact of measuring an empty database.

@@ -1,0 +1,145 @@
+% Three-page summary of Part B. The detailed report is report_preethi.tex.
+% Same house style as report/part-a/nikhil-report-short.tex.
+%   tectonic report_preethi_short.tex
+\documentclass[11pt]{article}
+\usepackage[margin=0.8in]{geometry}
+\usepackage{lmodern,microtype,booktabs,graphicx,xcolor,float,amsmath}
+\usepackage[T1]{fontenc}
+\usepackage[hidelinks]{hyperref}
+\usepackage{enumitem}
+\setlength{\parskip}{4pt}\setlength{\parindent}{0pt}
+\setlength{\emergencystretch}{3em}\sloppy
+\setlist{nosep,leftmargin=*}
+\begin{document}
+{\LARGE\bfseries SkiTrak A4, Part B: the concierge agent}\\[3pt]
+Preethi Gajawada \quad\textbullet\quad Detailed report --- method, every run, tradeoffs,
+limitations: \href{https://github.khoury.northeastern.edu/nikhilpawar06/skitrak-a4/blob/preethi/report/report_preethi.pdf}{\texttt{report/report\_preethi.pdf}}
+
+\section*{What I built}
+\begin{itemize}
+\item \textbf{The agent loop} --- plan, call tools and retrieval, compose. Bounded three ways:
+  4 steps, a 20\,s deadline, and a 1{,}600-token prompt budget that is enforced before the
+  prompt is sent, not hoped for.
+\item \textbf{Two tools over real services} --- the A3 stats API and a new resort-leaderboard
+  endpoint (\texttt{ResortServlet.java}). Real HTTP, asserted by \texttt{verify.py} rather than
+  stubbed.
+\item \textbf{Retrieval} --- BM25 over a 420-chunk corpus of lifts, trails and hours, scoped to
+  the skier's own resort, plus a vector store (bonus) that reversed my own earlier conclusion
+  once the query set grew from 19 to 63.
+\item \textbf{Overload control} --- shedding on queue \emph{age} rather than depth, stale-job
+  skipping, and a planner that cheapens itself under pressure.
+\item \textbf{The measurement kit} --- a JMeter plan that times the whole job rather than the
+  \texttt{202}, the course's \texttt{mock\_llm.py} vendored and wired in beside our own, and a
+  cost model.
+\end{itemize}
+\textbf{83 unit and integration tests} and \textbf{30 end-to-end checks} against a live stack, all passing.
+
+\section*{Load: healthy, then degraded}
+Same plan, 4 jobs/s for 300\,s, one worker, 2{,}000 seeded skiers. Only the injected fault
+changes. Percentiles are over \emph{answered} requests --- a 45\,ms \texttt{503} is a refusal, not
+a fast answer.
+
+\begin{table}[H]\centering\small
+\begin{tabular}{@{}lrrrrrr@{}}\toprule
+& \multicolumn{2}{c}{\textbf{healthy}} & \multicolumn{2}{c}{\textbf{40\% tail @ 15\,s}}
+& \multicolumn{2}{c}{\textbf{30\% rate limited}}\\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}\cmidrule(lr){6-7}
+& our mock & course & our mock & course & our mock & course\\\midrule
+p50       & 4{,}082\,ms & 1{,}040\,ms & 525\,ms & 1{,}535\,ms & 7{,}104\,ms & 1{,}534\,ms\\
+p95       & 7{,}097\,ms & 1{,}542\,ms & 21{,}842\,ms & 24{,}965\,ms & 12{,}239\,ms & 2{,}561\,ms\\
+Shed (503)& 0 & 0 & 190 & 245 & 0 & 0\\
+Degraded  & 0 & 0 & 816/983 & 600/963 & 237/1{,}193 & 223/1{,}231\\
+Cost/1K   & \$4.69 & \$2.01 & \$0.70 & \$0.76 & \$3.18 & \$1.64\\
+Peak queue& 25 & \textbf{1} & 64 & 58 & 49 & \textbf{7}\\
+\textbf{Failed} & \textbf{0} & \textbf{0} & \textbf{0} & \textbf{0} & \textbf{0} & \textbf{0}\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\includegraphics[width=\linewidth]{images/p3a-async/queue_depth.png}
+{\footnotesize Queue depth and the age of the oldest waiting job, once a second, against the
+15\,s admission limit. Healthy (left) sawtooths and never approaches the limit. The slow tail
+(centre) is \emph{episodic} --- the backlog builds to 64 and the oldest wait crosses the limit
+twice, where the vertical drops are shedding clearing the head of the queue. Rate limiting
+(right) has a lower peak but a far higher floor: retries stretch every job instead of stalling
+some. The ``running'' line sits flat at 8 throughout --- the worker's concurrency ceiling --- so
+overload shows in the backlog, not in the worker.\par}
+
+\vspace{4pt}
+\includegraphics[width=\linewidth]{images/p3a-async/jmeter_latency.png}
+{\footnotesize End-to-end latency per answered job, from the same samples as the table. The
+change between columns is not a level shift: rate limiting (right) lifts the whole band and keeps
+its shape, while the slow tail (centre) \emph{splits} the population --- most jobs drop to the
+floor, a minority climbs off the top of the axis. That is the 525\,ms p50 and the 43.9\,s p99
+happening at the same time.\par}
+
+\section*{The cost model}
+Every billed token arrives in the model's \texttt{usage} block, so the model rests on one identity,
+which the script checks rather than assumes --- worst drift across every run, \textbf{\$0.000000}:
+\[\text{cost}=\tfrac{\text{prompt}}{1000}\times\$0.003+\tfrac{\text{completion}}{1000}\times\$0.015\]
+Tokens are not the lever, though; \emph{calls} are. So
+\(\text{cost per answer}=\text{calls per answer}\times\text{cost per call}\),
+with the context budget holding the second factor still and both savings acting on the first.
+
+\begin{table}[H]\centering\small
+\begin{tabular}{@{}lrrl@{}}\toprule
+Lever & Calls/answer & Cost/1K & Measured by\\\midrule
+None (healthy)              & 2.18 & \$4.69 & ---\\
+\textbf{Fallback} (83\% degraded) & 0.30 & \textbf{\$0.70} & the slow-tail profile above\\
+\textbf{Cache} (89\% hit rate)    & 0.39 & \textbf{\$0.69} & six runs varying only the hot set\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+A hit costs nothing at all, so the obvious model is that a hit rate $h$ scales the bill by
+$(1-h)$. \textbf{It is wrong}: exact at a 12\% hit rate, and short by 36\% at 89\%. The cache
+removes the load the adaptive planner fires on, so a good cache switches the other cost control
+off --- its share of jobs falls 75\%\,$\rightarrow$\,38\% and calls per \emph{uncached} answer
+rise 2.08\,$\rightarrow$\,3.48. The two are substitutes, and their separate savings do not multiply.
+
+\section*{What I learned}
+\begin{itemize}
+\item \textbf{A p50 that improves can be the bad news.} Under the worst fault the median
+\emph{fell} to 525\,ms --- eight times quicker than healthy. The distribution had split: three in
+five answers came back in under a second only because the breaker had given up on the model and
+the answer was templated from tool results already gathered. Quoting that p50 alone would argue
+the degraded system beats the healthy one.
+\item \textbf{I was measuring an empty database for three campaigns.} The plan drew skier ids
+from 100{,}000 against a database holding 2{,}000, over 10 resorts and 60 days against 3 and 1.
+About one request in ten thousand touched real data; the rest took a correct but short
+no-data path. Re-run properly, cost per answer was \textbf{35\% higher}. Latency barely moved,
+which is exactly why it survived so long --- service time here is the model's, not the prompt's.
+\item \textbf{The course's mock is the gentler test, not the harsher one.} At the same offered
+load its queue peaks at \textbf{one job}: one model call per job instead of 2.18 puts 4/s far
+inside capacity, so the backlog, the shedding and the overload control barely engage. Under rate
+limiting it takes about a fifth of the damage, because a 429 can only hit a call that happens.
+Both sets of runs are reported; ours is the one where the machinery is visible.
+\item \textbf{Degrading is the decision this design is built on, and it is not obviously right.}
+It trades answer quality first and deliberately --- 1{,}053 answers in one campaign were composed
+without the model. Every one is flagged \texttt{degraded} to the caller so the choice is visible
+rather than hidden. What it buys is the bottom row of the table: \textbf{zero failed jobs}, in
+every profile, against both mocks.
+\item \textbf{Two guards never fired.} \texttt{agent.deadlineExceeded} is zero everywhere: the
+model timeout and the breaker always intercept first, so the 20\,s deadline is a backstop rather
+than a tuning knob. I had planned to tune it and the sweep showed there was nothing to tune.
+\end{itemize}
+
+\section*{Reproducing it}
+\begingroup\footnotesize
+\begin{verbatim}
+cd deployment/local && docker compose up -d --build && docker compose run --rm seed
+cd concierge && python -m pytest -q          # 83 tests
+python scripts/verify.py                     # 30 end-to-end checks against the live stack
+cd ../load-tests/jmeter
+./run-concierge.sh all -Jthreads=96 -Jrate=240 -Jduration=300 -Jrampup=30 \
+    -Jskiers=2000 -Jresorts=3 -Jdays=1       # add --mock course for the course mock
+cd ../../concierge && python scripts/cost_model.py --project ../load-tests/runs/<run>
+\end{verbatim}
+\endgroup
+
+\vspace{2pt}
+\footnotesize\textcolor{gray}{Runs: \texttt{load-tests/runs/concierge-\{ours-20261217-122444,
+course-20261217-130549\}}, with the API and worker metric snapshots either side of each. Measured
+at \texttt{LLM\_TIMEOUT\_MS=6000} with a 5-consecutive-failure breaker; the resilience layer was
+retuned after these runs, so the figures describe that configuration and not the current default.}
+\end{document}

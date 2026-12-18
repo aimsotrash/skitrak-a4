@@ -1,0 +1,9 @@
+profile     healthy
+mock        ours  http://localhost:9000
+mockConfig  {"tail_rate": 0.0, "rate_limit_rate": 0.0, "error_rate": 0.0}
+planner     llm
+api         http://localhost:8090
+workers     8094 
+started     2026-12-17T20:08:14Z
+jmeterArgs  -Jthreads=96 -Jrate=240 -Jduration=120 -Jrampup=20 -Jskiers=200 -Jresorts=1 -Jdays=1
+commit      a0b15d7

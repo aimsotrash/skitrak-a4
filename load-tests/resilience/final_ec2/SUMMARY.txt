@@ -1,0 +1,72 @@
+
+=== load-tests/resilience/final_ec2/three_profiles/healthy
+  mockConfig  MOCK_LLM_TAIL_RATE=0.0 MOCK_LLM_RATE_LIMIT_RATE=0.0 MOCK_LLM_ERROR_RATE=0.0
+  transactions        797
+  end-to-end p50/p95/p99/max  1598 / 2215 / 2681 / 4381 ms
+  job outcomes        {'200': 791}
+  api counters        {'cache.miss': 797, 'jobs.submitted': 797, 'queue.published': 797}
+  completed / degraded / full   797 / 0 / 797  (100.0% full)
+  fallback answers    0   model ok/failed/timeout/429  797/0/0/0
+  breaker trips       0   policy ['rate']
+  token cost          $1.4655  ($1.84 per 1K answers)
+  queue depth         peak 12 whole run | after 30 s: peak 4, mean 0.1, longest wait 0.9 s
+
+=== load-tests/resilience/final_ec2/three_profiles/tail
+  mockConfig  MOCK_LLM_TAIL_RATE=0.4 MOCK_LLM_TAIL_LATENCY_MS=15000 MOCK_LLM_RATE_LIMIT_RATE=0.0 MOCK_LLM_ERROR_RATE=0.0
+  transactions        787
+  end-to-end p50/p95/p99/max  9530 / 18378 / 21513 / 24187 ms
+  job outcomes        {'200': 727, '503': 7}
+  api counters        {'cache.miss': 780, 'jobs.shedAtAdmission': 7, 'jobs.submitted': 780, 'queue.published': 780}
+  completed / degraded / full   766 / 43 / 723  (94.4% full)
+  fallback answers    43   model ok/failed/timeout/429  723/43/467/0
+  breaker trips       0   policy ['rate']
+  token cost          $1.3235  ($1.73 per 1K answers)
+  queue depth         peak 64 whole run | after 30 s: peak 49, mean 21.5, longest wait 16.6 s
+
+=== load-tests/resilience/final_ec2/three_profiles/ratelimit
+  mockConfig  MOCK_LLM_RATE_LIMIT_RATE=0.3 MOCK_LLM_TAIL_RATE=0.0 MOCK_LLM_ERROR_RATE=0.0
+  transactions        794
+  end-to-end p50/p95/p99/max  2150 / 5267 / 6510 / 7872 ms
+  job outcomes        {'200': 771}
+  api counters        {'cache.miss': 794, 'jobs.submitted': 794, 'queue.published': 794}
+  completed / degraded / full   794 / 22 / 772  (97.2% full)
+  fallback answers    22   model ok/failed/timeout/429  772/22/0/310
+  breaker trips       0   policy ['rate']
+  token cost          $1.4153  ($1.78 per 1K answers)
+  queue depth         peak 31 whole run | after 30 s: peak 13, mean 1.4, longest wait 2.1 s
+
+=== load-tests/resilience/final_ec2/tail_old_breaker
+  mockConfig  MOCK_LLM_TAIL_RATE=0.4 MOCK_LLM_TAIL_LATENCY_MS=15000 MOCK_LLM_RATE_LIMIT_RATE=0.0 MOCK_LLM_ERROR_RATE=0.0
+  transactions        782
+  end-to-end p50/p95/p99/max  4847 / 11696 / 14633 / 18466 ms
+  job outcomes        {'200': 742}
+  api counters        {'cache.miss': 782, 'jobs.submitted': 782, 'queue.published': 782}
+  completed / degraded / full   781 / 345 / 436  (55.8% full)
+  fallback answers    345   model ok/failed/timeout/429  436/26/284/0
+  breaker trips       9   policy ['consecutive']
+  token cost          $0.8021  ($1.03 per 1K answers)
+  queue depth         peak 64 whole run | after 30 s: peak 50, mean 10.2, longest wait 11.1 s
+
+=== load-tests/resilience/final_ec2/outage_recovery
+  mockConfig  MOCK_LLM_TAIL_RATE=1.0 MOCK_LLM_TAIL_LATENCY_MS=15000 MOCK_LLM_RATE_LIMIT_RATE=0.0 MOCK_LLM_ERROR_RATE=0.0
+  transactions        790
+  end-to-end p50/p95/p99/max  1067 / 2733 / 6555 / 7793 ms
+  job outcomes        {'200': 766}
+  api counters        {'cache.miss': 790, 'jobs.submitted': 790, 'queue.published': 790}
+  completed / degraded / full   790 / 421 / 369  (46.7% full)
+  fallback answers    421   model ok/failed/timeout/429  369/0/29/0
+  breaker trips       15   policy ['rate']
+  token cost          $0.6747  ($0.85 per 1K answers)
+  queue depth         peak 36 whole run | after 30 s: peak 14, mean 0.1, longest wait 1.2 s
+
+=== load-tests/resilience/final_ec2/tail_2workers
+  mockConfig  MOCK_LLM_TAIL_RATE=0.4 MOCK_LLM_TAIL_LATENCY_MS=15000 MOCK_LLM_RATE_LIMIT_RATE=0.0 MOCK_LLM_ERROR_RATE=0.0
+  transactions        779
+  end-to-end p50/p95/p99/max  1662 / 8321 / 9754 / 11946 ms
+  job outcomes        {'200': 756}
+  api counters        {'cache.miss': 779, 'jobs.submitted': 779, 'queue.published': 779}
+  completed / degraded / full   779 / 49 / 730  (93.7% full)
+  fallback answers    49   model ok/failed/timeout/429  730/49/459/0
+  breaker trips       0   policy ['rate', 'rate']
+  token cost          $1.3281  ($1.70 per 1K answers)
+  queue depth         peak 20 whole run | after 30 s: peak 8, mean 0.2, longest wait 1.1 s

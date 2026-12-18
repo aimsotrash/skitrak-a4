@@ -1,0 +1,241 @@
+{
+  "_comment": [
+    "The resort side of the concierge's corpus: one entry per resortID the SkiTrak pipeline carries (1-10,",
+    "Topology.NUM_RESORTS). Written by hand. The lift entries in lifts.json are generated from the course's",
+    "lift_vertical.json by scripts/build_corpus.py - see that file for why the same liftID has the same vertical",
+    "drop at every resort.",
+    "Nothing here is a fact about the world; it is plausible resort information for the agent to retrieve over."
+  ],
+  "resorts": [
+    {
+      "resortID": 1,
+      "name": "Summit Ridge",
+      "region": "Wasatch Range, Utah",
+      "tagline": "The biggest vertical on the SkiTrak network, and the longest lift queues to match.",
+      "hours": {
+        "weekday": "09:00-16:00",
+        "weekend": "08:30-16:30",
+        "nightSkiing": "Friday and Saturday 17:00-21:00, Summit Express and the lower mountain only",
+        "lastChair": "15:45 weekdays, 16:15 weekends",
+        "firstTracks": "08:00 for season-pass holders on Saturdays"
+      },
+      "elevation": {"baseFt": 6900, "summitFt": 10800},
+      "terrain": {"trails": 112, "acres": 3200, "beginnerPct": 18, "intermediatePct": 42, "advancedPct": 28, "expertPct": 12},
+      "snow": "Averages 380 inches a season. Dry, light snow; the upper bowls hold powder for about two days after a storm.",
+      "crowding": "Busiest resort on the network. The base-area lifts back up between 10:00 and 12:00 on weekends; the upper mountain stays quiet.",
+      "amenities": ["Three day lodges", "Ski school at the base and at mid-mountain", "Rentals and demo centre", "Two terrain parks", "Tube hill"],
+      "signatureTrails": [
+        {"name": "Cathedral Bowl", "difficulty": "double-black", "note": "Open bowl above the treeline, wind-scoured by afternoon."},
+        {"name": "Lightning Ridge", "difficulty": "black", "note": "Long fall-line pitch, groomed twice a week."},
+        {"name": "Meadowlark", "difficulty": "green", "note": "The gentlest way down from mid-mountain; the ski school uses it."}
+      ]
+    },
+    {
+      "resortID": 2,
+      "name": "Birch Hollow",
+      "region": "Green Mountains, Vermont",
+      "tagline": "Short, steep, icy and friendly. A New England mountain that skis bigger than its vertical.",
+      "hours": {
+        "weekday": "08:30-15:45",
+        "weekend": "08:00-16:00",
+        "nightSkiing": "Wednesday to Saturday 16:00-21:00 on the Hollow and Birchline lifts",
+        "lastChair": "15:30 weekdays, 15:45 weekends",
+        "firstTracks": "not offered"
+      },
+      "elevation": {"baseFt": 1200, "summitFt": 3600},
+      "terrain": {"trails": 74, "acres": 900, "beginnerPct": 22, "intermediatePct": 46, "advancedPct": 24, "expertPct": 8},
+      "snow": "Averages 190 inches, most of it made. Firm mornings; the groomers soften by 11:00 on a sunny day.",
+      "crowding": "Quiet midweek. Saturday mornings the whole mountain funnels through the base quad.",
+      "amenities": ["One base lodge", "Night-skiing lighting on 14 trails", "Ski school", "Rentals", "Nordic centre"],
+      "signatureTrails": [
+        {"name": "Hollow Chute", "difficulty": "double-black", "note": "Narrow, moguled, rarely groomed. Icy before noon."},
+        {"name": "Paper Birch", "difficulty": "blue", "note": "Winding cruiser through the trees, the busiest run on the hill."},
+        {"name": "Sapling", "difficulty": "green", "note": "Beginner terrain served by the carpet; never crowded after 14:00."}
+      ]
+    },
+    {
+      "resortID": 3,
+      "name": "Granite Peak",
+      "region": "Sierra Nevada, California",
+      "tagline": "Big storms, big crowds, and the best spring skiing on the network.",
+      "hours": {
+        "weekday": "08:30-16:00",
+        "weekend": "08:00-16:00",
+        "nightSkiing": "not offered",
+        "lastChair": "15:30",
+        "firstTracks": "07:30 Sundays, upper mountain only"
+      },
+      "elevation": {"baseFt": 6200, "summitFt": 9700},
+      "terrain": {"trails": 96, "acres": 2400, "beginnerPct": 15, "intermediatePct": 40, "advancedPct": 30, "expertPct": 15},
+      "snow": "Averages 450 inches, heavy and wet. Storm cycles close the upper lifts for wind; spring corn from mid-March.",
+      "crowding": "Weekend day-trip traffic from the valley. Arrive before 09:00 or park at the far lot and ride the shuttle.",
+      "amenities": ["Two lodges", "Avalanche-education clinics", "Ski school", "Rentals", "Backcountry gate access"],
+      "signatureTrails": [
+        {"name": "Granite Face", "difficulty": "double-black", "note": "Exposed rock bands; only open after a deep storm cycle."},
+        {"name": "Cornice Run", "difficulty": "black", "note": "Drop-in from the summit ridge, then a wide-open apron."},
+        {"name": "Sunbowl", "difficulty": "blue", "note": "South-facing, softens first in the spring. Crowded at lunchtime."}
+      ]
+    },
+    {
+      "resortID": 4,
+      "name": "Cedar Basin",
+      "region": "San Juan Mountains, Colorado",
+      "tagline": "High, dry and steep. The locals' mountain; almost no beginner terrain.",
+      "hours": {
+        "weekday": "09:00-16:00",
+        "weekend": "09:00-16:00",
+        "nightSkiing": "not offered",
+        "lastChair": "15:45",
+        "firstTracks": "not offered"
+      },
+      "elevation": {"baseFt": 8700, "summitFt": 12300},
+      "terrain": {"trails": 68, "acres": 1800, "beginnerPct": 8, "intermediatePct": 28, "advancedPct": 38, "expertPct": 26},
+      "snow": "Averages 310 inches of very dry snow. Thin early-season cover; the basin needs a metre before the steeps open.",
+      "crowding": "Rarely busy. The access road is the limiting factor, not the lifts.",
+      "amenities": ["One lodge", "Avalanche beacon park", "Guided hike-to terrain", "Limited rentals"],
+      "signatureTrails": [
+        {"name": "Cedar Chute", "difficulty": "double-black", "note": "Hike-to, 40-degree entrance, mandatory partner check."},
+        {"name": "Basin Traverse", "difficulty": "blue", "note": "The only easy way back to the base from the summit."},
+        {"name": "Timber Glade", "difficulty": "black", "note": "Tight trees that hold powder a week after a storm."}
+      ]
+    },
+    {
+      "resortID": 5,
+      "name": "Powder Gulch",
+      "region": "Teton Range, Wyoming",
+      "tagline": "Deep snow, long traverses and a gondola that is always full.",
+      "hours": {
+        "weekday": "09:00-15:30",
+        "weekend": "08:30-16:00",
+        "nightSkiing": "not offered",
+        "lastChair": "15:15 weekdays, 15:45 weekends",
+        "firstTracks": "08:15 daily, gondola only, limited tickets"
+      },
+      "elevation": {"baseFt": 6300, "summitFt": 10450},
+      "terrain": {"trails": 88, "acres": 2600, "beginnerPct": 12, "intermediatePct": 32, "advancedPct": 34, "expertPct": 22},
+      "snow": "Averages 500 inches, the most on the network. Cold and light; the gulch itself is a natural snow trap.",
+      "crowding": "The gondola queue is 20 minutes on a powder morning. Everything else is empty by 11:00.",
+      "amenities": ["Gondola base village", "Two lodges", "Ski school", "Rentals", "Heli-ski operator on site"],
+      "signatureTrails": [
+        {"name": "The Gulch", "difficulty": "double-black", "note": "Natural half-pipe, bottomless after a storm, unskiable when tracked out."},
+        {"name": "Longhorn", "difficulty": "blue", "note": "Four miles top to bottom, the longest run on the network."},
+        {"name": "Aspen Alley", "difficulty": "black", "note": "Widely spaced aspens; good visibility in flat light."}
+      ]
+    },
+    {
+      "resortID": 6,
+      "name": "Maple Crest",
+      "region": "Laurentians, Quebec",
+      "tagline": "A family mountain with night skiing every night and the shortest lift queues anywhere.",
+      "hours": {
+        "weekday": "09:00-16:00",
+        "weekend": "08:30-16:00",
+        "nightSkiing": "Every night 16:00-22:00, 20 lit trails",
+        "lastChair": "15:45 day, 21:45 night",
+        "firstTracks": "not offered"
+      },
+      "elevation": {"baseFt": 700, "summitFt": 2400},
+      "terrain": {"trails": 62, "acres": 650, "beginnerPct": 30, "intermediatePct": 44, "advancedPct": 20, "expertPct": 6},
+      "snow": "Averages 160 inches. Almost fully covered by snowmaking; reliable from early December.",
+      "crowding": "Never more than a five-minute wait. School groups fill the lower mountain on weekday afternoons.",
+      "amenities": ["Base village", "Largest ski school on the network", "Rentals", "Tube park", "Skating rink"],
+      "signatureTrails": [
+        {"name": "Crest Boulevard", "difficulty": "green", "note": "Wide, gentle, lit at night. The whole ski school lives here."},
+        {"name": "Sugar Run", "difficulty": "blue", "note": "Rolling intermediate terrain, groomed nightly."},
+        {"name": "Maple Steeps", "difficulty": "black", "note": "Short but genuinely steep; the only expert pitch on the hill."}
+      ]
+    },
+    {
+      "resortID": 7,
+      "name": "Glacier Bowl",
+      "region": "Coast Mountains, British Columbia",
+      "tagline": "Alpine terrain above the treeline, and a long ride back when the weather closes in.",
+      "hours": {
+        "weekday": "08:30-15:30",
+        "weekend": "08:30-15:30",
+        "nightSkiing": "not offered",
+        "lastChair": "15:00, earlier when the alpine is on wind hold",
+        "firstTracks": "not offered"
+      },
+      "elevation": {"baseFt": 2500, "summitFt": 7600},
+      "terrain": {"trails": 104, "acres": 3900, "beginnerPct": 14, "intermediatePct": 36, "advancedPct": 32, "expertPct": 18},
+      "snow": "Averages 420 inches, maritime and heavy. Rain to mid-mountain is common in January.",
+      "crowding": "Spread thin across a huge area. Everyone bunches at the one lift that crosses the valley.",
+      "amenities": ["Alpine day lodge", "Glacier tours", "Ski school", "Rentals", "Weather-hold shuttle"],
+      "signatureTrails": [
+        {"name": "Glacier Traverse", "difficulty": "blue", "note": "Flat and long; carry speed or you will walk."},
+        {"name": "Icefall", "difficulty": "double-black", "note": "Crevasse hazard, guided access only."},
+        {"name": "Whitecap Ridge", "difficulty": "black", "note": "Above the treeline, zero visibility in flat light."}
+      ]
+    },
+    {
+      "resortID": 8,
+      "name": "Aspen Flats",
+      "region": "Bitterroot Range, Montana",
+      "tagline": "Gentle, wide and empty. The best place on the network to put in a lot of easy laps.",
+      "hours": {
+        "weekday": "09:30-16:00",
+        "weekend": "09:00-16:00",
+        "nightSkiing": "Saturday only 16:00-20:00",
+        "lastChair": "15:45",
+        "firstTracks": "not offered"
+      },
+      "elevation": {"baseFt": 4800, "summitFt": 6900},
+      "terrain": {"trails": 54, "acres": 1100, "beginnerPct": 34, "intermediatePct": 46, "advancedPct": 16, "expertPct": 4},
+      "snow": "Averages 240 inches, cold and dry. Low-angle terrain means it skis well even when it is thin.",
+      "crowding": "Empty. Lift queues are effectively zero all season, which makes it the fastest place to rack up runs.",
+      "amenities": ["One lodge", "Ski school", "Rentals", "Cross-country trails", "Free parking at the base"],
+      "signatureTrails": [
+        {"name": "Flats Highway", "difficulty": "green", "note": "Three miles of gentle cruising; lap it all day without a queue."},
+        {"name": "Quaking Aspen", "difficulty": "blue", "note": "Rolling intermediate terrain through open glades."},
+        {"name": "Bitterroot Face", "difficulty": "black", "note": "The one steep pitch, under the summit lift."}
+      ]
+    },
+    {
+      "resortID": 9,
+      "name": "Eagle Point",
+      "region": "White Mountains, New Hampshire",
+      "tagline": "Wind-exposed, weather-beaten, and the fastest lifts on the network.",
+      "hours": {
+        "weekday": "08:00-16:00",
+        "weekend": "08:00-16:00",
+        "nightSkiing": "not offered",
+        "lastChair": "15:30, wind holds are frequent above mid-mountain",
+        "firstTracks": "07:30 on Fridays"
+      },
+      "elevation": {"baseFt": 1900, "summitFt": 4900},
+      "terrain": {"trails": 82, "acres": 1400, "beginnerPct": 20, "intermediatePct": 38, "advancedPct": 28, "expertPct": 14},
+      "snow": "Averages 200 inches plus heavy snowmaking. Famous for wind-packed surfaces and freeze-thaw crust.",
+      "crowding": "Moderate. The high-speed lifts clear queues quickly even on a holiday weekend.",
+      "amenities": ["Two lodges", "Race academy", "Ski school", "Rentals", "Summit warming hut"],
+      "signatureTrails": [
+        {"name": "Eagle's Nest", "difficulty": "double-black", "note": "Steep, narrow and usually scraped to ice by midday."},
+        {"name": "Talon", "difficulty": "black", "note": "The race-training pitch; closed for events most Saturdays."},
+        {"name": "Feather Ridge", "difficulty": "blue", "note": "Sheltered from the wind, the run to take on a bad-weather day."}
+      ]
+    },
+    {
+      "resortID": 10,
+      "name": "Silver Creek",
+      "region": "Sawtooth Range, Idaho",
+      "tagline": "A quiet mountain with a long season and remarkably consistent grooming.",
+      "hours": {
+        "weekday": "09:00-16:00",
+        "weekend": "09:00-16:30",
+        "nightSkiing": "Thursday to Saturday 16:30-20:30 on the Creekside lifts",
+        "lastChair": "15:45 weekdays, 16:15 weekends",
+        "firstTracks": "08:30 Saturdays"
+      },
+      "elevation": {"baseFt": 5900, "summitFt": 9100},
+      "terrain": {"trails": 78, "acres": 1900, "beginnerPct": 24, "intermediatePct": 44, "advancedPct": 24, "expertPct": 8},
+      "snow": "Averages 290 inches. Opens in November and runs to late April, the longest season on the network.",
+      "crowding": "Light all week. Spring weekends bring a local crowd to the base-area deck, not to the lifts.",
+      "amenities": ["Two lodges", "Ski school", "Rentals", "Terrain park", "Hot springs shuttle"],
+      "signatureTrails": [
+        {"name": "Silver Streak", "difficulty": "blue", "note": "Perfectly groomed top to bottom every morning."},
+        {"name": "Creekbed", "difficulty": "black", "note": "Natural gully with drops; only skis well deep."},
+        {"name": "Prospector", "difficulty": "green", "note": "Long, gentle traverse; the scenic way down."}
+      ]
+    }
+  ]
+}

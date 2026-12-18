@@ -1,0 +1,9 @@
+profile     tail
+mock        course  http://<concierge-host>:9001
+mockConfig  MOCK_LLM_TAIL_RATE=0.4 MOCK_LLM_TAIL_LATENCY_MS=15000 MOCK_LLM_RATE_LIMIT_RATE=0.0 MOCK_LLM_ERROR_RATE=0.0
+planner     deterministic
+api         http://<concierge-host>:8090
+workers     8091 
+started     2026-12-18T06:59:30Z
+jmeterArgs  -Jhost=<concierge-host> -Jport=8090 -Jrate=180 -Jthreads=96 -Jduration=240 -Jskiers=100000 -Jresorts=10 -Jdays=1
+commit      18efb96

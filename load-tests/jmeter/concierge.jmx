@@ -1,0 +1,319 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SkiTrak A4 Part B: load on the async concierge.
+
+  What this measures and why it is not just "POST /concierge/ask".
+  The submit returns 202 in ~50 ms and tells you nothing about the agent. The number the report
+  needs is end-to-end: from the moment the job is submitted to the moment the answer is readable.
+  So each iteration is one transaction - submit, then poll GET /concierge/jobs/{id} until the job
+  is done - wrapped in a Transaction Controller that generates a parent sample and counts the
+  poll gaps. That parent sample IS the end-to-end latency, and its p50/p95/p99 are what the
+  before/after graphs are drawn from.
+
+  The submit rate is paced outside the transaction (a Flow Control Action carrying the Constant
+  Throughput Timer), so the pacing delay is not charged to the measurement.
+
+  Client-side, this plan gives latency, throughput and status codes. Server-side numbers the
+  client cannot see - how many answers were degraded, what the breaker did, queue depth over
+  time, token cost - come from GET /concierge/metrics; run-concierge.sh snapshots it either side
+  of the run so the two line up.
+
+  Run it through run-concierge.sh (it sets the mock's profile and captures the metrics), or
+  directly:
+    jmeter -n -t concierge.jmx -Jhost=localhost -Jport=8090 -l results.jtl -e -o html/
+
+  Properties (-Jname=value):
+    host      localhost   concierge API host
+    port      8090        its port (the local Compose stack publishes 8090)
+    threads   64          concurrent skiers. Each is busy for a whole job, so this is the ceiling
+                          on in-flight jobs, not the request rate
+    rampup    15          seconds to start them all
+    duration  300         seconds of load
+    rate      600         submissions per MINUTE across all threads (600 = 10/s)
+    askPct    80          % of submissions to /concierge/ask; the rest to /concierge/recap
+    skiers    2000        skierID is picked from 1..skiers
+    resorts   3           resortID from 1..resorts (the API caps this at 10)
+    days      1           dayID from 1..days
+
+    These three default to EXACTLY what seed_db.py creates - 2000 skiers, 3 resorts, day 1 - and
+    they must be changed together with it. They used to default to 100000/10/60, which looks like
+    a more realistic population and is in fact a silent bug: the chance of a request landing on a
+    (skier, resort, day) that has any swipes behind it was 0.02 x 0.3 x 0.017, about one in ten
+    thousand. Every other request took the "no swipes are stored for you yet today" path, which is
+    a real code path but a short one - shorter prompt, shorter answer, lower token bill. The load
+    numbers were measuring an empty database. Widen these only after seeding to match.
+    pollMs    500         gap between polls
+    maxPolls  120         give up after this many polls (120 x 500 ms = 60 s; the agent's own
+                          deadline is 20 s and admission sheds past 15 s of backlog, so a job
+                          that is still running at 60 s is a real failure)
+
+  Labels in the JTL:
+    submit                      POST /concierge/ask or /concierge/recap
+    poll                        GET /concierge/jobs/{id}
+    job outcome                 one row per job; responseCode says how it ended
+    concierge end-to-end ...    the parent transaction - the row the graphs use
+
+  A 503 on submit is admission shedding, not a bug: it is the system refusing work it could not
+  finish in time. It shows as a failed transaction with responseCode 503, which is exactly how it
+  should appear in the degraded graphs.
+-->
+<jmeterTestPlan version="1.2" properties="5.0" jmeter="5.6.3">
+  <hashTree>
+    <TestPlan guiclass="TestPlanGui" testclass="TestPlan" testname="SkiTrak concierge (async)" enabled="true">
+      <elementProp name="TestPlan.user_defined_variables" elementType="Arguments" guiclass="ArgumentsPanel" testclass="Arguments">
+        <collectionProp name="Arguments.arguments"/>
+      </elementProp>
+      <boolProp name="TestPlan.functional_mode">false</boolProp>
+      <boolProp name="TestPlan.serialize_threadgroups">false</boolProp>
+      <stringProp name="TestPlan.user_define_classpath"></stringProp>
+    </TestPlan>
+    <hashTree>
+
+      <ConfigTestElement guiclass="HttpDefaultsGui" testclass="ConfigTestElement" testname="HTTP Request Defaults" enabled="true">
+        <elementProp name="HTTPsampler.Arguments" elementType="Arguments" guiclass="HTTPArgumentsPanel" testclass="Arguments">
+          <collectionProp name="Arguments.arguments"/>
+        </elementProp>
+        <stringProp name="HTTPSampler.domain">${__P(host,localhost)}</stringProp>
+        <stringProp name="HTTPSampler.port">${__P(port,8090)}</stringProp>
+        <stringProp name="HTTPSampler.protocol">http</stringProp>
+        <!-- a hung request counts as an error instead of pinning a thread forever -->
+        <stringProp name="HTTPSampler.connect_timeout">5000</stringProp>
+        <stringProp name="HTTPSampler.response_timeout">30000</stringProp>
+      </ConfigTestElement>
+      <hashTree/>
+
+      <HeaderManager guiclass="HeaderPanel" testclass="HeaderManager" testname="HTTP Header Manager" enabled="true">
+        <collectionProp name="HeaderManager.headers">
+          <elementProp name="" elementType="Header">
+            <stringProp name="Header.name">Content-Type</stringProp>
+            <stringProp name="Header.value">application/json</stringProp>
+          </elementProp>
+        </collectionProp>
+      </HeaderManager>
+      <hashTree/>
+
+      <ThreadGroup guiclass="ThreadGroupGui" testclass="ThreadGroup" testname="Skiers" enabled="true">
+        <elementProp name="ThreadGroup.main_controller" elementType="LoopController" guiclass="LoopControlPanel" testclass="LoopController">
+          <boolProp name="LoopController.continue_forever">false</boolProp>
+          <intProp name="LoopController.loops">-1</intProp>
+        </elementProp>
+        <stringProp name="ThreadGroup.num_threads">${__P(threads,64)}</stringProp>
+        <stringProp name="ThreadGroup.ramp_time">${__P(rampup,15)}</stringProp>
+        <boolProp name="ThreadGroup.scheduler">true</boolProp>
+        <stringProp name="ThreadGroup.duration">${__P(duration,300)}</stringProp>
+        <stringProp name="ThreadGroup.delay">0</stringProp>
+        <stringProp name="ThreadGroup.on_sample_error">continue</stringProp>
+      </ThreadGroup>
+      <hashTree>
+
+        <!-- Pacing lives here, OUTSIDE the transaction, so the wait for our turn is not counted
+             as concierge latency. The action itself is a 0 ms pause and records no sample. -->
+        <TestAction guiclass="TestActionGui" testclass="TestAction" testname="pace" enabled="true">
+          <intProp name="ActionProcessor.action">1</intProp>
+          <intProp name="ActionProcessor.target">0</intProp>
+          <stringProp name="ActionProcessor.duration">0</stringProp>
+        </TestAction>
+        <hashTree>
+          <ConstantThroughputTimer guiclass="TestBeanGUI" testclass="ConstantThroughputTimer" testname="submissions per minute" enabled="true">
+            <stringProp name="throughput">${__P(rate,600)}</stringProp>
+            <!-- 2 = all active threads in this thread group share the rate -->
+            <intProp name="calcMode">2</intProp>
+          </ConstantThroughputTimer>
+          <hashTree/>
+        </hashTree>
+
+        <!-- NOTE: the request-building PreProcessor belongs to the submit sampler, NOT to this
+             controller. A PreProcessor here runs before EVERY sampler in the transaction, so it
+             re-ran before each poll and reset jobId to '' - every poll then asked for
+             /concierge/jobs/ and got a 404. -->
+        <TransactionController guiclass="TransactionControllerGui" testclass="TransactionController" testname="concierge end-to-end" enabled="true">
+          <boolProp name="TransactionController.parent">true</boolProp>
+          <boolProp name="TransactionController.includeTimers">true</boolProp>
+        </TransactionController>
+        <hashTree>
+
+
+          <HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="submit" enabled="true">
+            <boolProp name="HTTPSampler.postBodyRaw">true</boolProp>
+            <elementProp name="HTTPsampler.Arguments" elementType="Arguments">
+              <collectionProp name="Arguments.arguments">
+                <elementProp name="" elementType="HTTPArgument">
+                  <boolProp name="HTTPArgument.always_encode">false</boolProp>
+                  <stringProp name="Argument.value">${reqBody}</stringProp>
+                  <stringProp name="Argument.metadata">=</stringProp>
+                </elementProp>
+              </collectionProp>
+            </elementProp>
+            <stringProp name="HTTPSampler.path">/concierge/${agentPath}</stringProp>
+            <stringProp name="HTTPSampler.method">POST</stringProp>
+            <boolProp name="HTTPSampler.follow_redirects">true</boolProp>
+            <boolProp name="HTTPSampler.use_keepalive">true</boolProp>
+          </HTTPSamplerProxy>
+          <hashTree>
+                        <JSR223PreProcessor guiclass="TestBeanGUI" testclass="JSR223PreProcessor" testname="pick a skier and a question" enabled="true">
+              <stringProp name="scriptLanguage">groovy</stringProp>
+              <stringProp name="parameters"></stringProp>
+              <stringProp name="filename"></stringProp>
+              <stringProp name="cacheKey">true</stringProp>
+              <stringProp name="script">import java.util.concurrent.ThreadLocalRandom
+import groovy.json.JsonOutput
+
+// -Jname=value, with the same defaults the header documents
+def p = { String k, String d -&gt; (props.getProperty(k) ?: d) as int }
+def r = ThreadLocalRandom.current()
+
+int skierID  = r.nextInt(1, p('skiers', '2000') + 1)
+int resortID = r.nextInt(1, p('resorts', '3') + 1)
+int dayID    = r.nextInt(1, p('days', '1') + 1)
+
+// questions that actually exercise the agent: stats tool, leaderboard tool, BM25 retrieval, and
+// combinations of them, so the planner has something to plan
+def QUESTIONS = [
+  'How did I do today compared with everyone else on the mountain?',
+  'Which lift did I ride the most and how much vertical did it give me?',
+  'What are the opening hours here and which trails should I try tomorrow?',
+  'Am I in the top ten at this resort today?',
+  'How much vertical did I cover, and which lifts serve the black trails?',
+  'Give me a summary of my day and how it compares with the resort leaderboard.',
+]
+
+boolean ask = r.nextInt(1, 101) &lt;= p('askPct', '80')
+def body = [skierID: skierID, resortID: resortID, dayID: dayID]
+if (ask) { body.question = QUESTIONS[r.nextInt(QUESTIONS.size())] }
+
+vars.put('agentPath', ask ? 'ask' : 'recap')
+vars.put('reqBody', JsonOutput.toJson(body))
+// a fresh key per submission: we are testing load, not the dedup path
+vars.put('idemKey', UUID.randomUUID().toString())
+
+// reset the per-iteration state the poll loop reads
+vars.put('jobId', '')
+vars.put('jobStatus', 'none')
+vars.put('polls', '0')
+vars.put('cached', 'false')
+vars.put('degraded', 'false')</stringProp>
+            </JSR223PreProcessor>
+            <hashTree/>
+            <HeaderManager guiclass="HeaderPanel" testclass="HeaderManager" testname="Idempotency-Key" enabled="true">
+              <collectionProp name="HeaderManager.headers">
+                <elementProp name="" elementType="Header">
+                  <stringProp name="Header.name">Idempotency-Key</stringProp>
+                  <stringProp name="Header.value">${idemKey}</stringProp>
+                </elementProp>
+              </collectionProp>
+            </HeaderManager>
+            <hashTree/>
+            <JSR223PostProcessor guiclass="TestBeanGUI" testclass="JSR223PostProcessor" testname="read the handle" enabled="true">
+              <stringProp name="scriptLanguage">groovy</stringProp>
+              <stringProp name="parameters"></stringProp>
+              <stringProp name="filename"></stringProp>
+              <stringProp name="cacheKey">true</stringProp>
+              <stringProp name="script">import groovy.json.JsonSlurper
+
+String code = prev.getResponseCode()
+vars.put('submitCode', code)
+
+// 202 - queued, poll for it.
+// 200 - either a cache hit (answer is already in the body) or a duplicate key.
+// 503 - admission shed, or the broker refused the publish. Nothing to poll.
+if (code == '202' || code == '200') {
+    try {
+        def j = new JsonSlurper().parseText(prev.getResponseDataAsString())
+        vars.put('jobId', j.jobId ? j.jobId.toString() : '')
+        vars.put('jobStatus', j.status ? j.status.toString() : 'queued')
+        vars.put('cached', j.cached ? 'true' : 'false')
+        if (j.degraded != null) { vars.put('degraded', j.degraded ? 'true' : 'false') }
+    } catch (Exception e) {
+        vars.put('jobStatus', 'unparseable')
+    }
+} else {
+    vars.put('jobStatus', 'shed')
+}</stringProp>
+            </JSR223PostProcessor>
+            <hashTree/>
+          </hashTree>
+
+          <!-- poll until the job settles. Stops early on a cache hit (status is already 'done'),
+               on a shed submission (no jobId), and on a job that failed. -->
+          <WhileController guiclass="WhileControllerGui" testclass="WhileController" testname="until the job settles" enabled="true">
+            <stringProp name="WhileController.condition">${__jexl3("${jobStatus}" != "done" &amp;&amp; "${jobStatus}" != "failed" &amp;&amp; "${jobId}" != "" &amp;&amp; ${polls} &lt; ${__P(maxPolls,120)})}</stringProp>
+          </WhileController>
+          <hashTree>
+            <ConstantTimer guiclass="ConstantTimerGui" testclass="ConstantTimer" testname="poll gap" enabled="true">
+              <stringProp name="ConstantTimer.delay">${__P(pollMs,500)}</stringProp>
+            </ConstantTimer>
+            <hashTree/>
+            <HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="poll" enabled="true">
+              <elementProp name="HTTPsampler.Arguments" elementType="Arguments" guiclass="HTTPArgumentsPanel" testclass="Arguments">
+                <collectionProp name="Arguments.arguments"/>
+              </elementProp>
+              <stringProp name="HTTPSampler.path">/concierge/jobs/${jobId}</stringProp>
+              <stringProp name="HTTPSampler.method">GET</stringProp>
+              <boolProp name="HTTPSampler.follow_redirects">true</boolProp>
+              <boolProp name="HTTPSampler.use_keepalive">true</boolProp>
+            </HTTPSamplerProxy>
+            <hashTree>
+              <JSR223PostProcessor guiclass="TestBeanGUI" testclass="JSR223PostProcessor" testname="read the status" enabled="true">
+                <stringProp name="scriptLanguage">groovy</stringProp>
+                <stringProp name="parameters"></stringProp>
+                <stringProp name="filename"></stringProp>
+                <stringProp name="cacheKey">true</stringProp>
+                <stringProp name="script">import groovy.json.JsonSlurper
+
+vars.put('polls', ((vars.get('polls') as int) + 1).toString())
+
+if (prev.getResponseCode() == '200') {
+    try {
+        def j = new JsonSlurper().parseText(prev.getResponseDataAsString())
+        vars.put('jobStatus', j.status ? j.status.toString() : 'queued')
+        if (j.degraded != null) { vars.put('degraded', j.degraded ? 'true' : 'false') }
+    } catch (Exception e) {
+        vars.put('jobStatus', 'unparseable')
+    }
+} else {
+    // a 404 or a 5xx on the poll: stop, do not spin for 60 s against a broken read path
+    vars.put('jobStatus', 'pollerror')
+    vars.put('jobId', '')
+}</stringProp>
+              </JSR223PostProcessor>
+              <hashTree/>
+            </hashTree>
+          </hashTree>
+
+          <!-- One row per job saying how it ended. This is what makes the parent transaction fail
+               when a job never finished - every individual HTTP call can succeed while the job
+               quietly times out, and that must not read as a pass. -->
+          <JSR223Sampler guiclass="TestBeanGUI" testclass="JSR223Sampler" testname="job outcome" enabled="true">
+            <stringProp name="scriptLanguage">groovy</stringProp>
+            <stringProp name="parameters"></stringProp>
+            <stringProp name="filename"></stringProp>
+            <stringProp name="cacheKey">true</stringProp>
+            <stringProp name="script">String status   = vars.get('jobStatus')
+String agent    = vars.get('agentPath')
+String polls    = vars.get('polls')
+boolean cached  = 'true' == vars.get('cached')
+boolean degrade = 'true' == vars.get('degraded')
+
+boolean ok = (status == 'done')
+String code
+if (ok)                          { code = cached ? 'CACHED' : '200' }
+else if (status == 'shed')       { code = vars.get('submitCode') }   // 503 at admission
+else if (status == 'failed')     { code = 'JOBFAILED' }
+else if (status == 'pollerror')  { code = 'POLLERROR' }
+else                             { code = 'TIMEOUT' }                // ran out of polls
+
+SampleResult.setSuccessful(ok)
+SampleResult.setResponseCode(code)
+SampleResult.setResponseMessage(
+    "agent=${agent} status=${status} polls=${polls} cached=${cached} degraded=${degrade}")
+SampleResult.setDataType('text')
+SampleResult.setResponseData(
+    "agent=${agent} status=${status} polls=${polls} cached=${cached} degraded=${degrade}", 'UTF-8')</stringProp>
+          </JSR223Sampler>
+          <hashTree/>
+
+        </hashTree>
+      </hashTree>
+    </hashTree>
+  </hashTree>
+</jmeterTestPlan>

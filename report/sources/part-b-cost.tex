@@ -1,0 +1,110 @@
+% ===================== PART B: THE COST MODEL =====================
+% \input from part-b-concierge.tex, after part-b-loadtest.
+%
+% Numbers from concierge/scripts/cost_model.py over:
+%   load-tests/runs/concierge-ours-20261217-122444          (the three load profiles)
+%   load-tests/runs/concierge-ours-20261217-{122017,120754,121017,121239,121502}  (cache sweep)
+
+\subsection{What an answer costs, and what makes it cheaper}\label{sec:pb-cost}
+
+Every token the agent is billed for arrives in one place --- the \texttt{usage} block of a model
+response --- so the whole model rests on a single identity, which
+\texttt{concierge/scripts/cost\_model.py} checks rather than assumes:
+\[
+\text{cost} \;=\; \frac{\text{prompt tokens}}{1000}\times\$0.003
+\;+\; \frac{\text{completion tokens}}{1000}\times\$0.015
+\]
+Recomputed against every run in this report, the worst disagreement with the figure the workers
+report is \textbf{\$0.000000}. The prices are the mock's, and the course mock prices identically,
+so the model carries across both.
+
+A total is not a model, though. Tokens are not the quantity we control; \emph{model calls} are.
+The useful factoring is therefore
+\[
+\text{cost per answer} \;=\; \underbrace{\text{billable model calls per answer}}_{\text{what the mechanisms move}}
+\;\times\; \underbrace{\text{cost per call}}_{\text{set by the prompt budget}}
+\]
+and the context budget (\S\ref{sec:pb-context}) is what holds the second factor still: at
+\$0.002154 per call measured over the healthy run, a prompt that grew unchecked would raise every
+line below in proportion. Both cost-reducing mechanisms act on the first factor.
+
+\paragraph{The fallback.} When the model is failing, a degraded answer is composed from the tool
+results already gathered, by template, with no model call. It does not reach zero calls per
+answer, because the planner may have spent one before the breaker opened --- so it is measured
+rather than assumed:
+
+\begin{center}\footnotesize\setlength{\tabcolsep}{6pt}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+\textbf{Profile} & \textbf{Calls/answer} & \textbf{\$/call} & \textbf{Cost/1K} & \textbf{Degraded} \\
+\midrule
+healthy            & 2.18 & \$0.002154 & \$4.69 & 0\,\% \\
+30\,\% rate limited & 1.24 & \$0.002557 & \$3.18 & 20\,\% \\
+40\,\% tail @ 15\,s & 0.30 & \$0.002318 & \$0.70 & 83\,\% \\
+\bottomrule
+\end{tabular}\end{center}
+
+\noindent \textbf{A 6.7$\times$ fall under the worst fault}, and the mechanism is visible in the
+middle column: the bill drops because the agent stops calling the model, not because calls got
+cheaper. That makes the circuit breaker a cost control as much as a latency control --- each call
+it refuses is one that would otherwise have burned a 6\,s timeout and been billed for whatever it
+returned. The rate-limited row is the same effect at a third of the strength.
+
+\paragraph{The cache.} A hit is answered from a stored answer, synchronously, with \emph{no} model
+call --- the only mechanism here that removes the cost rather than reducing it. It is also the one
+the load runs above cannot show: answers key on
+\texttt{(agent, skier, resort, day, normalised question)}, and at 2{,}000 skiers over 3 resorts
+that is a space of tens of thousands, so no two requests in a five-minute run repeat and the hit
+rate is zero. Measuring it needs a hot set. Six healthy runs at a constant 4/s, 120\,s, varying
+nothing but the size of the skier pool:
+
+\begin{center}\footnotesize\setlength{\tabcolsep}{6pt}
+\begin{tabular}{@{}rrrrrr@{}}
+\toprule
+\textbf{Pool} & \textbf{Hit rate} & \textbf{Calls/uncached answer} & \textbf{Cost/1K} &
+\textbf{$(1-h)$ predicts} & \textbf{Error} \\
+\midrule
+2{,}000 &  1\,\% & 2.08 & \$4.54 & ---     & ---      \\
+200     & 12\,\% & 2.07 & \$4.00 & \$4.02 & $-1$\,\%  \\
+50      & 37\,\% & 2.34 & \$3.05 & \$2.89 & $+6$\,\%  \\
+10      & 73\,\% & 2.78 & \$1.45 & \$1.24 & $+17$\,\% \\
+3       & 89\,\% & 3.48 & \$0.69 & \$0.51 & $+36$\,\% \\
+\bottomrule
+\end{tabular}\end{center}
+
+\noindent \textbf{\$4.54 to \$0.69 per 1K, an 85\,\% fall across the range.} But the obvious model
+--- a hit rate $h$ scales the bill by $(1-h)$, since a hit makes no call --- is \emph{wrong}, and
+the fourth and fifth columns show how it fails. It is exact at a 12\,\% hit rate and under-predicts
+by a third by 89\,\%.
+
+The third column says why, and it is not a measurement artefact. As the cache absorbs load, the
+\textbf{adaptive planner stops engaging}: its share of jobs falls from 75\,\% to 38\,\% across
+these runs, because it fires on queue pressure and there is less of it. Jobs it would have planned
+cheaply are now planned in full, so calls per \emph{uncached} answer rise from 2.08 to 3.48. The
+cache and the load-triggered cost control are \textbf{substitutes, not independent savings}: each
+one partly removes the conditions the other needs. Multiplying their separately-measured savings
+would overstate the total, and the correct statement of the model is
+\[
+\text{cost per 1K} \;=\; 1000\,(1-h)\times c(h)\times p ,
+\]
+with $c(h)$ --- calls per uncached answer --- a rising function of the hit rate rather than a
+constant. That term is the interaction, and it is worth 36\,\% at the top of this range.
+
+\paragraph{A correction this exercise forced.} The first version of these runs drew skier ids
+uniformly from 100{,}000 against a database holding 2{,}000, over 10 resorts and 60 days against
+3 resorts and 1 day. About one request in ten thousand landed on a skier with swipes behind them;
+the rest took the ``no swipes are stored for you yet today'' path --- correct, and short. Re-run
+against seeded data the same campaign costs \textbf{35\,\% more per answer} (\$3.46 $\to$ \$4.69
+per 1K), which is exactly the error the empty database had put in every cost figure. Latency was almost unaffected, because service time
+here is the model's and not the prompt's, which is precisely why the mistake survived three
+campaigns without looking wrong. The load plan's population defaults are now pinned to
+\texttt{seed\_db.py}'s output and documented as coupled to it.
+
+\paragraph{A metric that cannot see its own lever.} The workers report
+\texttt{usdPer1kRequests} as cost over \emph{completed jobs}. A degraded answer is a completed job,
+so the fallback's saving appears there correctly. A cache hit is served by the API and never
+becomes a job, so it is missing from both sides of that ratio and \textbf{caching cannot move it at
+all}: at an 89\,\% hit rate the workers still report \$6.25 per 1K while \$0.69 is what was
+actually paid per answer served. The per-request figures above come from
+\texttt{cost\_model.py}, which reads both endpoints; the worker metric is left as it is, since
+correcting it would mean the worker counting something only the API can see.

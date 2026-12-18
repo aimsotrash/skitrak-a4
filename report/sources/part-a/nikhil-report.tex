@@ -1,0 +1,187 @@
+\documentclass[10pt]{article}
+\usepackage[margin=0.8in]{geometry}
+\usepackage{lmodern,microtype,booktabs,graphicx,tabularx,xcolor,float,caption}
+\usepackage[T1]{fontenc}
+\usepackage[hidelinks]{hyperref}
+\setlength{\parskip}{4pt}\setlength{\parindent}{0pt}
+\captionsetup{font=small}
+\newcommand{\repo}{https://github.khoury.northeastern.edu/nikhilpawar06/skitrak-a4/tree/nikhil}
+
+\begin{document}
+{\Large\bfseries CS6650 Assignment 4, Part A: Baseline and Optimization}\\[3pt]
+Nikhil Pawar \quad SkiTrak group (Nikhil, Preethi, Prakshi, Ishan) \quad Branch \texttt{nikhil}: \url{\repo}\\
+Short version for the presentation: \texttt{report/part-a/nikhil-report-short.pdf}.
+
+\section*{1. Baseline selection (Task 1)}
+The group compared the four Assignment 3 designs blind: one model wrote the comparison from anonymized documents, and a
+second model from another vendor ranked them separately and then audited the comparison (full write-up, 6 pages:
+\texttt{report/part-a/baseline-selection.pdf}). Both rankings came out D, C, A, B. After the audit the scores were
+\textbf{D 23}, C 19, A 19, B 11 out of 30 (performance, scalability, maintainability, reliability, evidence, fit for A4).
+
+\textbf{We chose design D (Nikhil's A3)} for three reasons:
+\begin{itemize}\itemsep0pt
+\item \textbf{Scalability:} it is the only design that partitions RabbitMQ across three brokers. Every single-broker design
+(including D's own A2) hit the broker CPU ceiling.
+\item \textbf{Reliability measured at load:} a DB outage at about 45K swipes/s replayed 1.16M swipes with none lost, and a
+\texttt{kill -9} of the consumer skipped 2,419 duplicates.
+\item \textbf{Database headroom:} the write path drained 2.3$\times$ the maximum ingest rate, and the stats queries were
+timed at 68M rows.
+\end{itemize}
+\textbf{Caveats we accepted.} Most of D's headline throughput lead comes from larger hosts: on all-t3.micro hosts in A2, D
+ran at 6.0K/s, close to the others. Its read path had never been load-tested, and the graded test is 70\% reads, so
+Part A targets the read path.
+
+\section*{2. Test setup (Task 3)}
+\begin{itemize}\itemsep0pt
+\item \textbf{System:} 7 EC2 m8azn.large hosts in us-west-2b (PostgreSQL 17, consumer, 3 RabbitMQ brokers, 2 Tomcat servers)
+behind an internet-facing ALB. The DB was preloaded with 10M swipes for all 100K skiers, so every read hits real data.
+\item \textbf{Client:} JMeter 5.6.3 on my laptop over a wired connection, 1,000 threads, a 70/30 read/write mix
+(\texttt{GET /skiers/\{id\}/stats}, \texttt{POST} lift ride). Plan and scripts are in \texttt{load-tests/jmeter/}.
+\item \textbf{Rate:} a constant-throughput timer fixes the rate, so before and after send the same load. The scenarios are
+the graded \textbf{333 req/s} (100K requests in 5 min), \textbf{10K req/s}, where the system is loaded but not saturated,
+and \textbf{uncapped} for maximum throughput. Each run lasts 5 minutes after a 60 s warm-up.
+\item \textbf{Read pattern:} reads are either \textbf{uniform} over all 100K skiers or \textbf{skewed 80/20} (80\% of reads go
+to 20K active skiers). Real skiers re-check their own stats, but I report both so the cache is not judged only on the
+pattern that favours it.
+\item \textbf{Measured:} JMeter latency (p50/p95/p99), host CPU every 5 s, Postgres transactions/s every second, the ALB's
+server-side response time, and the cache hit rate taken from the servers' \texttt{/metrics} counters at the start and end
+of each run. CPU and transactions/s are averaged over the measured window only (\texttt{summarize.py}). All runs are
+listed in \texttt{load-tests/jmeter/results/runs.csv}.
+\end{itemize}
+
+\section*{3. Optimization 1: Caffeine cache for skier stats (caching)}
+\textbf{What.} Each server keeps a Caffeine cache in front of \texttt{GET /skiers/\{id\}/stats}: up to 100K entries
+(about 200 MB), expire-after-write TTL (\texttt{CACHE\_TTL\_MS}, 0 turns it off), hit and miss counters on \texttt{/metrics}.
+404s are not cached, so a new skier's first swipe shows up straight away.
+
+\textbf{Why.} One stats read costs two DB queries (the \texttt{skier\_day} rows and a favourite-lift scan over the skier's
+swipes). At high load the DB is the bottleneck (Section 5), so removing reads from it is what raises capacity.
+
+\textbf{How staleness is handled.} A cached answer can be up to one TTL old. Requests with \texttt{?after=<eventId>}
+skip the cache and wait until that swipe is in the DB, so a skier always sees their own writes (read-your-writes).
+I chose a TTL instead of invalidating on every consumer commit: invalidation would couple the consumer to two cache
+copies on two servers, and ski stats do not need to be current to the second.
+
+\textbf{Results at a fixed 10K req/s, skewed reads} (pool 32 in all three runs):
+\begin{table}[H]\centering\small
+\begin{tabular}{@{}lrrrrr@{}}\toprule
+Cache & Hit rate & DB transactions/s & DB CPU & GET p50 / p99 (ms) & Errors\\\midrule
+off & -- & 14,091 & 47\% & 15 / 30 & 0\\
+2 s TTL & 19.2\% & 11,392 ($-$19\%) & 42\% & 15 / 34 & 3\\
+\textbf{10 s TTL} & \textbf{50.6\%} & \textbf{6,951 ($-$51\%)} & \textbf{29\% ($-$38\%)} & 15 / 49 & 2\\\bottomrule
+\end{tabular}
+\end{table}
+With uniform reads the 2 s cache hit only 6.5\% (DB 13.2K transactions/s): reads spread over 100K skiers, and the ALB
+splits them between two separate caches.
+
+\textbf{Maximum throughput} (uncapped, skewed reads): \textbf{17.4K/s without the cache, 44.7K/s with the 10 s cache
+(+156\%)}, with a 76.8\% hit rate. The DB dropped from 100\% to 77\% CPU while doing 2.6$\times$ the requests, and
+the time spent inside the servers (ALB \texttt{TargetResponseTime}) fell from a p50 of 39.3 ms to 0.7 ms.
+
+\begin{figure}[H]\centering
+\includegraphics[width=\linewidth]{images/max_rate.png}
+\caption{Uncapped runs. The cache is the only change that moves throughput; without it the DB sits at 76--100\% CPU.}
+\end{figure}
+\begin{figure}[H]\centering
+\includegraphics[width=\linewidth]{images/timeline.png}
+\caption{Uncapped skewed runs over time: the cached run holds 42--52K/s for the whole 5 minutes, and the DB stays below
+saturation.}
+\end{figure}
+
+\textbf{Maximum throughput with uniform reads} (no skew, so the workload does not favour the cache; a second fleet,
+built fresh on 12/15, runs back to back): \textbf{no cache 27.7K/s, 10 s cache 32.0K/s, no cache again 25.8K/s}.
+Against the mean of the two runs on either side (26.8K/s) that is \textbf{+19\%}. The hit rate was 53.7\% even
+with uniform reads (22K reads/s over 100K skiers means most skiers are read again within 10 s). DB CPU fell from
+91--100\% to 60\%, and DB transactions/s from 39.9K to 21.2K ($-$45\%). This fleet was faster than the first one
+without the cache (26--28K vs 17--20K/s), so I only compare runs from the same fleet.
+\begin{figure}[H]\centering
+\includegraphics[width=\linewidth]{images/max_uniform.png}
+\caption{Uncapped, uniform reads, pool 32. The no-cache runs before and after the cached run show the drift between runs.}
+\end{figure}
+\begin{figure}[H]\centering
+\includegraphics[width=\linewidth]{images/resources.png}
+\caption{CPU on every host during the two uniform runs (5 s samples). Without the cache the DB is pinned near 90--100\%
+while the servers sit at 35--55\%; with the cache the DB has headroom.}
+\end{figure}
+\begin{figure}[H]\centering
+\includegraphics[width=\linewidth]{images/jmeter_stats.png}
+\caption{JMeter dashboard statistics for the same two runs: top, no cache (27,686 req/s, median 34 ms); bottom, 10 s
+cache (31,862 req/s, median 17 ms). 0 errors in both.}
+\end{figure}
+
+\textbf{Tradeoffs.} Up to 10 s stale stats for other viewers; two servers may briefly show different values; about 200 MB of
+heap per server; and when a popular entry expires, concurrent misses for it all go to the DB (no request coalescing).
+The hit rate depends heavily on the read pattern: about 1\% at the graded uniform 333/s, 54\% at a uniform high load, 77\% at a skewed high load.
+Real traffic is skewed (skiers on the mountain today re-check their own stats; most of the 100K are idle), so the skewed result (+156\%) is the realistic case and the uniform result (+19\%) is the worst-case floor. The 80/20 split is an assumption, not measured traffic.
+
+\section*{4. Optimization 2: DB connection-pool sizing (database)}
+\textbf{What.} The servers' Hikari pool for stats reads (\texttt{DB\_POOL\_SIZE}) was tested at 8, 16, 32 and 64
+connections per server. I kept \textbf{32}.
+
+\textbf{Why.} In the first uncapped baseline the time inside the servers rose from 0.6 ms to about 25 ms while their CPU
+stayed at 16\%. That pointed at requests queueing for one of only 8 DB connections.
+
+\textbf{Result: no throughput gain, and pool size is not the bottleneck.}
+\begin{itemize}\itemsep0pt
+\item \textbf{At a fixed 10K req/s} latency is the same for every pool size (GET p50 15 ms), and DB transactions/s stay at
+14.1K, but DB CPU rises with pool size: 41\% (8), 46\% (16), 51\% (32), 53\% (64). More connections cost the DB more for the
+same work.
+\item \textbf{Uncapped, in the same session}, pool 8 reached 20.0K/s and pool 32 18.4K/s, both with the DB at 98--100\%
+CPU. Pool 8 repeated at the end of the session gave 17.4K/s, so differences of about 15\% are within run-to-run drift.
+\end{itemize}
+An earlier set of uncapped runs (\texttt{maxrate-p*}) showed 18.3K (8) $\rightarrow$ 23.4K (32). \textbf{I do not use that
+number:} those runs happened by accident (the rate timer was misconfigured, Section 6), and the clean repeat does not
+reproduce it.
+
+\textbf{What this shows.} Once the 8-connection queue is removed, the DB's own CPU (2 vCPUs) is the limit, so a larger pool
+only moves the queue into Postgres, where it costs CPU in context switches. Pool 64 had the highest DB CPU at 10K/s.
+That is why I kept 32 and not 64, and it is the reason the cache (Section 3) is the change that works: the fix is fewer DB
+queries, not more connections. A read replica or a precomputed favourite-lift column would be the next DB-side step.
+
+\begin{figure}[H]\centering
+\includegraphics[width=\linewidth]{images/fixed_rate.png}
+\caption{Fixed 10K req/s. Pool size leaves the DB's work unchanged and raises its CPU; the cache halves the work.}
+\end{figure}
+
+\section*{5. The graded scenario and the latency questions}
+\textbf{Graded 333 req/s, 70/30, uniform} (same session): before (pool 8, no cache) GET p50/p99 15/37 ms, DB 3\% CPU;
+after (pool 32, 10 s cache) 15/38 ms, DB 3\% CPU, 1.1\% hit rate. \textbf{No measurable difference}, because at 333/s every
+host is under 5\% CPU and about 11 ms of the 15 ms is the network round trip from my laptop to us-west-2. The
+optimizations matter at higher load, which is why I report the 10K/s and uncapped runs.
+
+\textbf{Why did p99 move when p50 did not?} Client p99 varied between 30 and 49 ms across runs with identical server
+behaviour. The ALB's server-side p99 stayed between 3.9 and 10.9 ms, and was \emph{lowest} (3.9 ms) in the 10 s cache run,
+whose client p99 was the highest (49 ms). The slow requests were spread across the run, not bunched in one bad moment.
+Most of the p99 difference is therefore network jitter between the laptop and AWS, not the server. The one server-side
+effect is small: pool 32's server p99 of 10.9 ms against 7.0 ms for pool 8 matches its higher DB CPU.
+
+\begin{figure}[H]\centering
+\includegraphics[width=0.6\linewidth]{images/latency_split.png}
+\caption{p99 seen by the client vs inside the servers. The gap is network.}
+\end{figure}
+
+\section*{6. Problems found along the way}
+\begin{itemize}\itemsep0pt
+\item \textbf{Rate timer:} JMeter's constant-throughput timer in ``all active threads (shared)'' mode spaces requests in whole
+milliseconds, so above about 1K/s it does not throttle at all. The first ``10K/s'' runs actually ran at 18--23K/s.
+They are kept as \texttt{maxrate-p*}; the plan now uses per-thread mode, and later runs held 9.9K/s.
+\item \textbf{Groovy on Java 25:} JMeter's bundled Groovy cannot run on Java 25, so the read/write choice uses
+\texttt{\_\_jexl3}.
+\item \textbf{Errors:} at most 13 per run, at most 0.01\%: 503s in the first seconds of a run and a few single 30 s timeouts.
+\item \textbf{The first uncapped baseline} (15.3K/s) ran on an ALB only about 10 minutes old, which likely limited it too. All
+before-and-after comparisons above use runs from one session on one ALB that had been warmed for 5 minutes. The
+uniform max-rate runs come from a second fleet and are only compared with each other.
+\end{itemize}
+
+\section*{7. Summary}
+\begin{table}[H]\centering\small
+\begin{tabular}{@{}lll@{}}\toprule
+Scenario & Before & After\\\midrule
+Graded 333/s, uniform & GET p50 15 ms, DB 3\% & same (no measurable change)\\
+10K/s, skewed & DB 14.1K tx/s, 47\% CPU & \textbf{7.0K tx/s ($-$51\%), 29\% CPU} (10 s cache)\\
+Max throughput, skewed & 17.4K req/s & \textbf{44.7K req/s (+156\%)}\\
+Max throughput, uniform & 26.8K req/s (mean of 2), DB 91--100\% & \textbf{32.0K req/s (+19\%)}, DB 60\%\\
+Pool 8 $\rightarrow$ 32 & 20.0K req/s & 18.4K req/s (within drift; DB-bound)\\\bottomrule
+\end{tabular}
+\end{table}
+\end{document}

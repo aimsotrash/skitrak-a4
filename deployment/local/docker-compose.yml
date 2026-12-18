@@ -1,0 +1,124 @@
+# The whole part-B stack on one machine: Postgres with the assignment-3 schema, RabbitMQ, the real
+# ingest server, the mock LLM, and the concierge API and worker.
+#
+#   cd deployment/local
+#   docker compose up -d --build
+#   docker compose run --rm seed            # swipes to answer questions about
+#   curl -s localhost:8090/healthz
+#
+# It exists so the agent loop can be developed and demonstrated without the Learner Lab fleet. The
+# graded load runs go against the fleet; this is for correctness, and for the degradation runs,
+# which only need the mock's knobs.
+name: skitrak-concierge
+
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: skitrak
+      POSTGRES_USER: skitrak
+      POSTGRES_PASSWORD: skitrak
+    # host ports are shifted: a SkiTrak stack from assignment 3 may already hold the defaults
+    ports: ["55432:5432"]
+    volumes:
+      # both schemas are applied on first start: the assignment-3 tables and the concierge's two
+      - ../../database/schema.sql:/docker-entrypoint-initdb.d/10-skitrak.sql:ro
+      - ../../concierge/sql/concierge_schema.sql:/docker-entrypoint-initdb.d/20-concierge.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U skitrak -d skitrak"]
+      interval: 3s
+      retries: 20
+
+  rabbitmq:
+    image: rabbitmq:3-management
+    ports: ["55672:5672", "15673:15672"]
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      retries: 20
+
+  skitrak-server:
+    build:
+      context: ../..
+      dockerfile: deployment/local/server.Dockerfile
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/skitrak
+      DB_USER: skitrak
+      DB_PASS: skitrak
+      RABBIT_HOST: rabbitmq
+      RABBIT_HOSTS: rabbitmq
+      RABBIT_USER: guest
+      RABBIT_PASS: guest
+    ports: ["18080:8080"]
+    depends_on:
+      postgres: {condition: service_healthy}
+      rabbitmq: {condition: service_healthy}
+
+  mock-llm:
+    build:
+      context: ../../tools/mock-llm
+    environment:
+      # healthy by default. the degraded runs either set these and restart, or push them to
+      # POST /admin/config while load is flowing
+      MOCK_LLM_BASE_LATENCY_MS: "800"
+      MOCK_LLM_LATENCY_JITTER_MS: "400"
+      MOCK_LLM_TAIL_RATE: "0.0"
+      MOCK_LLM_TAIL_LATENCY_MS: "15000"
+      MOCK_LLM_RATE_LIMIT_RATE: "0.0"
+    ports: ["9000:9000"]
+
+  concierge-api:
+    build:
+      context: ../../concierge
+    command: ["uvicorn", "skitrak_concierge.api:app", "--host", "0.0.0.0", "--port", "8090"]
+    environment: &concierge_env
+      SKITRAK_BASE_URL: http://skitrak-server:8080/skitrak
+      LLM_BASE_URL: http://mock-llm:9000
+      RABBIT_HOST: rabbitmq
+      DB_HOST: postgres
+      DB_NAME: skitrak
+      DB_USER: skitrak
+      DB_PASS: skitrak
+      AGENT_PLANNER: llm
+      # overridable so the deadline can be swept without editing this file:
+      #   AGENT_DEADLINE_MS=15000 docker compose up -d
+      AGENT_DEADLINE_MS: "${AGENT_DEADLINE_MS:-20000}"
+    ports: ["8090:8090"]
+    depends_on:
+      postgres: {condition: service_healthy}
+      rabbitmq: {condition: service_healthy}
+
+  concierge-worker:
+    build:
+      context: ../../concierge
+    command: ["python", "-m", "skitrak_concierge.worker"]
+    environment: *concierge_env
+    # a range rather than a fixed host port, so the pool can be scaled:
+    #   docker compose up -d --scale concierge-worker=3
+    # which is how the report's multi-worker numbers are produced. A fixed 8091:8091 makes the
+    # second replica fail to start on a port conflict, which quietly limits you to measuring one
+    ports: ["8091-8095:8091"]
+    # a stopping worker finishes its jobs first (up to DRAIN_TIMEOUT_S = 25 s). Docker's default is
+    # 10 s before it force-kills, which would cut the drain short, so give it 40 s
+    stop_grace_period: 40s
+    # /healthz answers 503 when the worker is not consuming (e.g. it lost its consumer), so the
+    # container shows "unhealthy" instead of looking fine while it does nothing
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8091/healthz', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    depends_on:
+      postgres: {condition: service_healthy}
+      rabbitmq: {condition: service_healthy}
+
+  # one-shot: fills the database with swipes so there is something to be asked about
+  seed:
+    build:
+      context: ../../concierge
+    profiles: ["tools"]
+    command: ["python", "scripts/seed_db.py", "--skiers", "2000", "--resorts", "3", "--runs", "25"]
+    environment: *concierge_env
+    depends_on:
+      postgres: {condition: service_healthy}

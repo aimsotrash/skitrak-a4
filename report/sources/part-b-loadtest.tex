@@ -1,0 +1,244 @@
+% ===================== PART B: END-TO-END LOAD (JMeter) =====================
+% \input from part-b-concierge.tex, immediately before \subsection{Limitations}.
+%
+% Filled in from load-tests/runs/concierge-ours-20261217-122444 (commit 65c7bb0), the first
+% campaign run against a database that actually holds the skiers being asked about.
+% The \needs macro is deliberately NOT defined any more: if a blank was missed, the build
+% fails loudly rather than printing a box.
+%
+% Requires graphicx (report_preethi.tex already loads it).
+
+% a figure that may not have been generated yet: draws a labelled placeholder instead of
+% failing the build, so this section still compiles on a checkout where the plots were not run
+\providecommand{\needsfig}[2]{%
+  \IfFileExists{images/#1}{\includegraphics[width=#2]{images/#1}}{%
+    \fbox{\parbox[c][1.1in][c]{\dimexpr#2-2\fboxsep-2\fboxrule}{\centering\footnotesize
+      \ttfamily images/#1\\[2pt]\rmfamily\itshape not generated yet}}}}
+
+\subsection{End-to-end load: healthy, slow tail, rate limited}\label{sec:pb-loadtest}
+
+The capacity table (\S\ref{sec:pb-capacity}) and the degradation measurements behind it
+are measured by Python drivers that run the agent \emph{in process}, with no queue, no job
+table and no HTTP. That was the right instrument for those questions --- it isolates the agent's
+own behaviour from everything around it --- but it means those numbers do not include the parts a skier
+actually waits on: admission control, the publish, the time in RabbitMQ, the worker picking the
+job up, and the client polling until the answer appears. This section measures that, under JMeter,
+across the whole stack.
+
+\paragraph{What one sample is.} Load-testing an asynchronous API has an obvious trap: \texttt{POST
+/concierge/ask} returns \texttt{202} in about 50\,ms whatever the system is doing, so a plan that
+measures the submit measures nothing. Each JMeter iteration is therefore one \emph{transaction} ---
+submit, then poll \texttt{GET /concierge/jobs/\{id\}} every 500\,ms until the job settles --- and
+it is the transaction, not the submit, whose percentiles are reported below. Two details make that
+honest. Request pacing sits \emph{outside} the transaction, on a zero-length flow-control action,
+so waiting for a turn under the throughput timer is not charged as concierge latency. And each
+iteration closes with a synthetic \texttt{job outcome} sample that fails the transaction when the
+job never finished: every individual HTTP call can succeed while the job quietly times out, and
+that must not read as a pass. Outcomes are tagged \texttt{200}, \texttt{CACHED}, \texttt{503}
+(shed at the door), \texttt{JOBFAILED} or \texttt{TIMEOUT}, so the failure \emph{mode} survives
+into the results rather than collapsing into an error rate.
+
+Client-side numbers --- latency, throughput, status codes --- come from the JMeter run. The
+server-side numbers a client cannot see come from the two metrics endpoints, snapshotted either
+side of each run: the API's \texttt{/concierge/metrics} owns the submit side (submitted, shed at
+admission, served from cache) and each worker's \texttt{:8091/metrics} owns the outcome side
+(completed, degraded, breaker transitions, token cost). The runner sums the workers by worker id,
+so scaling the worker count does not change how the row is read.
+
+\paragraph{Which mock, and why it changes the graph.} There are two. Ours
+(\texttt{tools/mock-llm/}) templates its answer from the \texttt{FACTS} block in the prompt and
+takes configuration changes at runtime. The course's (\texttt{tools/course-mock-llm/}, vendored
+unmodified) is the one the assignment ships. They are not interchangeable, and the difference is
+not cosmetic.
+
+The course mock returns no tool call unless \texttt{MOCK\_LLM\_TOOL\_CALL\_RATE} is raised, and
+raising it makes it return \texttt{tools[0]} with a hardcoded \texttt{skierID} every time. Our loop
+reads an empty tool-call list correctly, as ``the planner has enough'', and stops gathering --- so
+under \texttt{AGENT\_PLANNER=llm} every job against it would call no tools and retrieve nothing.
+The course-mock runs therefore use the \textbf{deterministic planner}, which calls stats, the
+leaderboard and retrieval in order and leaves the model to compose. The evidence is real; the
+planning is not done by the model.
+
+That one change is what moves the graph. The deterministic planner makes \textbf{exactly one
+model call per job} instead of the 2.18 measured over the healthy run below, so service time falls
+and the saturation point rises with it. \textbf{Every number in this section is from our mock};
+the same three profiles against the course mock are reported in \S\ref{sec:pb-coursemock}, at the
+same load, so the two can be read against each other. The short version is that the same 4/s
+leaves the course mock's queue at a peak depth of one, which is why the runs below are the ones
+that show the overload machinery working at all.
+
+Two consequences for how the numbers are read. The \textbf{cost model carries over unchanged} ---
+both mocks price at \$0.003/\$0.015 per 1K and their tokenizers differ only in rounding --- but the
+\textbf{answer prose does not}: the course mock returns a fixed placeholder sentence rather than
+the skier's own numbers, so answer-quality evidence stays with our mock. The two sets of runs are
+best read as the graded compliance run under a deterministic planner, and the run where the agent
+actually plans. They are not two measurements of the same thing.
+
+\paragraph{The three profiles.} All three runs use the same plan and the same load (96 concurrent
+skiers, 240 submissions/minute = 4/s, 300\,s after a 30\,s ramp, 80\,\% \texttt{/ask} and
+20\,\% \texttt{/recap}, \textbf{one} worker, against \textbf{our} mock); only the fault injection
+changes, with a 20\,s settle between runs so one profile's backlog is never charged to the next.
+
+Requests are drawn from \texttt{skiers=2000}, \texttt{resorts=3}, \texttt{days=1} --- exactly the
+population \texttt{seed\_db.py} creates, so every request is about a skier who has swipes behind
+them. That is worth stating because an earlier version of these runs drew from 100{,}000 skiers,
+10 resorts and 60 days against the same 2{,}000-skier database: roughly one request in ten
+thousand landed on data, and the rest took the ``no swipes are stored for you yet today'' path,
+which is a real code path but a short one. Re-run against seeded data the same campaign costs
+\textbf{35\,\% more per answer} (\$3.46 $\to$ \$4.69 per 1K), and that is the size of the error
+the empty database put in the cost column. Latency barely moved, because service time here is the model's, not the prompt's. The
+plan's defaults are now pinned to the seeder's output and documented as coupled to it.
+The thread count is set well above what the rate needs: the throughput timer shares one rate
+across all active threads, so 96 threads keep the \emph{offered} load at 4/s even when a
+transaction takes 20\,s, where a smaller pool would have throttled itself and the comparison would
+have measured thread starvation rather than degradation. Against our mock the profile is pushed to
+\texttt{/admin/config} while the stack keeps running; the course mock reads its knobs once at
+startup, so there the container is recreated between profiles instead.
+
+\begin{center}\footnotesize\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lrrrrrrrr@{}}
+\toprule
+\textbf{Profile} & \textbf{Jobs} & \textbf{p50} & \textbf{p95} & \textbf{p99} &
+\textbf{Shed} & \textbf{Degraded} & \textbf{Cost/1K} & \textbf{Timed out} \\
+\midrule
+healthy
+  & 1{,}275 & 4{,}082 & 7{,}097 & 8{,}127 & 0 & 0/1{,}251 & \$4.69 & 0 \\
+40\,\% tail @ 15\,s
+  & 1{,}247 & 525 & 21{,}842 & 43{,}926 & 190 & 816/983 & \$0.70 & 0 \\
+30\,\% rate limited
+  & 1{,}260 & 7{,}104 & 12{,}239 & 15{,}233 & 0 & 237/1{,}193 & \$3.18 & 0 \\
+\bottomrule
+\end{tabular}\end{center}
+
+\noindent Percentiles are in milliseconds, over \emph{answered} transactions only; a 45\,ms
+\texttt{503} is a refusal, not a fast answer, and counting it as a sample would drag p50 down.
+``Degraded'' is answers composed without the model, over jobs completed.
+
+The single most important number in the table is the \textbf{525\,ms p50 under the slow tail},
+because it is the one that will be misread: the degraded system looks eight times quicker than the
+healthy one at the median. It is not quicker. It is bimodal --- 643 of the 1{,}057 answered jobs
+came back in under a second because the circuit breaker had already given up on the model and the
+answer was composed from the tool results alone, while 69 of them ran past 20\,s. The p95 and p99
+columns, not the p50, are where the 15\,s stall actually shows.
+
+\paragraph{Reading it.} Four questions this run exists to answer, each with the evidence that
+settles it:
+
+\begin{enumerate}[nosep,leftmargin=*]
+\item \textbf{Does end-to-end latency hold up when the model degrades?} Compare the healthy p95
+  with the slow-tail p95: 7{,}097\,ms $\to$ 21{,}842\,ms, and p99 8{,}127\,ms $\to$ 43{,}926\,ms.
+  The mock's tail is 15\,s and the model timeout is 6\,s, so a tail call is abandoned rather than
+  waited out --- 211 calls timed out, the breaker opened 37 times, and 2{,}871 subsequent model
+  calls were refused by it without being attempted. The tail widens by 3$\times$ at p95 and
+  5.4$\times$ at p99, but it does not run away: the worst transaction in the whole run was 51\,s,
+  and no job was lost.
+\item \textbf{Is work dropped, or only made cheaper?} \textbf{Zero timed out and zero failed,
+  across all three profiles.} The 1{,}053 degraded answers are finished jobs, and the 190 shed
+  requests are refusals the client can retry --- neither is lost work. Every profile also kept
+  calling all three tools (about 1{,}259, 989 and 1{,}207 calls to each): the failure stayed
+  confined to the model, and retrieval and both SkiTrak services were never affected. The
+  rate-limited profile shows the retry path doing its job --- 708 \texttt{429}s absorbed by 554
+  retries, with 154 calls finally given up on and composed from the tool results instead.
+\item \textbf{Does shedding engage, and is it proportionate?} Admission refuses once the oldest
+  queued job has waited 15\,s, and the bottom row of Figure~\ref{fig:pb-queue-depth} is that rule
+  being applied. Only the slow tail crosses the line: the oldest wait climbs to 44.2\,s, and 190
+  of 1{,}247 requests (15.2\,\%) are refused during those excursions. Healthy peaks at 5.2\,s and
+  rate-limited at 10.5\,s, both under the limit, and both shed nothing --- which says the chosen rate sits below the threshold for them, not that the mechanism
+  is inert. Every refusal carries \texttt{Retry-After} (asserted by \texttt{evidence.py shed}).
+\item \textbf{What does degradation cost, and what does it save?} Cost per 1K answers,
+  \$4.69 $\to$ \$0.70 $\to$ \$3.18. The in-process measurement found a 16$\times$ fall under the
+  slow tail; end to end it is \textbf{6.7$\times$} --- the direction is confirmed, the magnitude is
+  smaller, because under load a share of jobs still complete normally between breaker openings
+  rather than every one of them falling back. Model calls per answer tell the same story:
+  2.18 healthy, 1.24 rate limited, 0.30 under the slow tail. \S\ref{sec:pb-cost} takes this
+  apart properly, including the lever this section cannot show: the answer cache, which is dead
+  at this load because no two requests repeat.
+\end{enumerate}
+
+\paragraph{One guard that never fired.} \texttt{agent.deadlineExceeded} is \textbf{zero in all
+three profiles}. The 20\,s agent deadline reserves \texttt{LLM\_TIMEOUT\_MS}\,+\,500\,ms for
+composing, and in practice the model timeout and the breaker always intercept first. It is a
+backstop against a pathological run, not an operating parameter, and tuning it would not have
+moved any number in the table above.
+
+\paragraph{Before and after.} The queue-depth figure is the clearest single picture of the
+difference, because it shows the mechanism rather than its result: depth and the age of the oldest
+waiting job, once a second, with the 15\,s admission limit drawn in.
+
+\begin{figure}[!htbp]\centering
+  \needsfig{p3a-async/queue_depth.png}{\textwidth}
+  \caption{Jobs waiting in \texttt{concierge.jobs} and jobs running (top), and the age of the
+  oldest waiting job against the 15\,s admission limit (bottom), sampled once a second through
+  each run. Left: healthy --- the backlog sawtooths between 0 and 25 as the single worker drains
+  each burst, and the oldest wait never exceeds 5.2\,s. Centre: 40\,\% of model calls delayed to
+  15\,s --- the backlog is \emph{episodic}, building to 64 in excursions where the oldest wait
+  crosses the limit and reaches 44.2\,s; the vertical drops are admission shedding clearing the
+  head of the queue. Right: 30\,\% of model calls refused with 429 --- a lower peak (49) but a far
+  higher floor, because retries stretch every job rather than stalling some of them, and the
+  oldest wait tops out at 10.5\,s without ever reaching the limit.
+  The running line sits flat at 8 in all three: that is the worker's concurrency ceiling, and it
+  is why the backlog, not the worker, is where overload shows up. The two failures differ in kind
+  --- the slow tail is a system that intermittently stops, the rate limiter is one that uniformly
+  slows down.}
+  \label{fig:pb-queue-depth}
+\end{figure}
+
+\begin{figure}[!htbp]\centering
+  \needsfig{p3a-async/jmeter_latency.png}{\textwidth}
+  \caption{End-to-end latency per job, drawn from the same \texttt{.jtl} samples the table is
+  computed from. Top: every answered job, with p50 and p95 per 5\,s bucket; jobs that were shed or
+  never answered are the crosses along the top, because a 45\,ms refusal is not a fast answer and
+  counting it as one drags p50 down. Bottom: jobs finishing per second, split answered / shed /
+  lost. All columns share both axes, and the latency axis is scaled to the p99 of answered jobs so
+  that a single long timeout cannot flatten the rest. The change between columns is not a level
+  shift. Rate limiting (right) lifts the whole band from about 4\,s to about 8\,s and keeps its
+  shape; the slow tail (centre) splits the population instead --- most jobs drop to the floor while
+  a minority climbs off the top of the axis --- which is why its p50 falls to 525\,ms and its p99
+  rises past 43\,s at the same time.}
+  \label{fig:pb-latency-ba}
+\end{figure}
+
+\paragraph{What this harness does not measure.} The client is one laptop driving a local Compose
+stack, so these are not fleet numbers and the network is not in them. All three profiles ran with
+a single worker; the multi-worker behaviour is exercised by tests and by \S\ref{sec:pb-capacity}
+rather than here. Idempotency keys are unique per submission, so the deduplication path is
+exercised by tests rather than by load. And because every skier id is drawn uniformly from
+100{,}000, the answer cache hit rate here is a floor: real traffic is skewed, and
+\S\ref{sec:pb-capacity}'s cost figures would improve, not worsen, under a realistic hot set.
+
+\paragraph{Reproducing it.}
+\begingroup\footnotesize
+\begin{verbatim}
+cd deployment/local && docker compose up -d --build
+docker compose run --rm seed            # 2000 skiers, 3 resorts, day 1
+cd ../../load-tests/jmeter
+# the pool defaults match the seeder; passed explicitly here so the run records them
+./run-concierge.sh all -Jthreads=96 -Jrate=240 -Jduration=300 -Jrampup=30 \
+    -Jskiers=2000 -Jresorts=3 -Jdays=1
+
+# the same three against the course's mock. The override repoints the concierge at it and
+# switches to the deterministic planner; the runner refuses to start if it is not in effect
+cd ../../deployment/local
+docker compose -f docker-compose.yml -f course-mock.yml up -d
+cd ../../load-tests/jmeter
+./run-concierge.sh --mock course all
+
+# the two figures, and the table's p50/p95/p99 printed from the same samples
+cd ../../report
+python3 plot_queue_depth.py --out images/p3a-async/queue_depth.png \
+    "Healthy=<run>/healthy/queue.csv" \
+    "Slow tail (40% at 15 s)=<run>/tail/queue.csv" \
+    "Rate limited (30% 429)=<run>/ratelimit/queue.csv"
+python3 plot_jmeter_latency.py --out images/p3a-async/jmeter_latency.png \
+    "Healthy=<run>/healthy/results.jtl" \
+    "Slow tail (40% at 15 s)=<run>/tail/results.jtl" \
+    "Rate limited (30% 429)=<run>/ratelimit/results.jtl"
+\end{verbatim}
+\endgroup
+
+\noindent Each run directory keeps \texttt{settings.txt} (profile, mock configuration, JMeter
+arguments and the commit), the API and worker metrics from either side of the run, and
+\texttt{queue.csv}. The raw \texttt{results.jtl} and JMeter's own HTML report are generated
+locally and git-ignored, since they run to megabytes per profile --- so every number in the table
+above can be traced back to the run that produced it, without the repository carrying the raw
+samples.

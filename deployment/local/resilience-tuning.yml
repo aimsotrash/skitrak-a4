@@ -1,0 +1,11 @@
+# Ishan's resilience runs: set the model timeout/attempts from the shell, and turn the answer cache
+# off so every job really calls the model.
+services:
+  concierge-api:
+    environment:
+      ANSWER_CACHE_TTL_S: "${ANSWER_CACHE_TTL_S:-0}"
+  concierge-worker:
+    environment:
+      LLM_TIMEOUT_MS: "${LLM_TIMEOUT_MS:-2500}"
+      LLM_RETRY_ATTEMPTS: "${LLM_RETRY_ATTEMPTS:-3}"
+      ANSWER_CACHE_TTL_S: "${ANSWER_CACHE_TTL_S:-0}"

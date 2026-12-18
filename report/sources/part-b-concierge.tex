@@ -1,0 +1,344 @@
+% =========================== PART B: THE SKITRAK CONCIERGE ===========================
+% Preethi Gajawada. Drop into report.tex with \input{part-b-concierge} before \end{document}.
+% Uses only packages report.tex already loads: booktabs, array, enumitem, hyperref, verbatim.
+% Prose source and the full measurements: report/part-b-concierge.md and concierge/README.md.
+
+\section{Part B: The SkiTrak Concierge}
+\begingroup\small
+
+An agentic LLM feature on top of the assignment-3 stack: a skier asks a question in English, an
+agent plans which tools to call, calls the stats API and the resort leaderboard, retrieves from a
+resort-information corpus, and composes an answer. The design principle throughout is that
+\textbf{the model is a slow, flaky, expensive downstream dependency that happens to speak English}
+--- so it sits behind a queue, a breaker, a timeout and a token budget. Its corollary shaped
+everything: \textbf{the model is never the source of a number}. Every figure is computed in Python
+from a tool result, handed to the model as a fact, and templated into the sentence. The model
+chooses words; it never does arithmetic.
+
+\subsection{Deliverables and where they live}
+
+\begin{center}\footnotesize\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}l>{\raggedright\arraybackslash}p{1.45in}>{\raggedright\arraybackslash}p{2.75in}@{}}
+\toprule
+\textbf{Deliverable} & \textbf{Code} & \textbf{Evidence} \\
+\midrule
+Tool wrappers (stats, leaderboard) & \texttt{tools/skitrak.py}, \texttt{ResortServlet.java} & 5 live checks; real HTTP, not stubs \\
+BM25 index over lifts/trails/hours & \texttt{retrieval/bm25.py} & 8 checks; hit@1 70\% $\to$ 100\% after two fixes \\
+Vector store (bonus) & \texttt{retrieval/vectors.py} & 63-query comparison; now the default \\
+Agent loop & \texttt{agent/loop.py} & 7 checks; bounded three ways \\
+Bounded context & \texttt{agent/context.py} & 6 checks; \S\ref{sec:pb-context} \\
+Recap agent & \texttt{agent/recap.py} & 4 checks; idempotent and refreshable \\
+Job store and overload control & \texttt{api.py}, \texttt{worker.py}, \texttt{store.py} & \S\ref{sec:pb-capacity} \\
+Mock LLM (controllable faults) & \texttt{tools/mock-llm/} & OpenAI wire shape, pinned by 3 tests \\
+\bottomrule
+\end{tabular}\end{center}
+
+About 7{,}400 lines of source, SQL, tests, scripts and deployment config, excluding a 9{,}452-line
+generated corpus. \textbf{83 unit and integration tests} (no network, no database --- both services
+are mounted in-process) and \textbf{30 end-to-end checks} against a live stack, all passing.
+
+\subsection{Tool wrappers over the stats API and the resort leaderboard}
+
+Three tools are exposed to the model as function schemas: \texttt{get\_skier\_stats} (the A3 stats
+API), \texttt{get\_resort\_leaderboard}, and \texttt{search\_resort\_info} (local retrieval). The
+leaderboard endpoint did not exist in A3, so it was added as \texttt{ResortServlet.java} under
+\texttt{server-v3}, mapped at \texttt{/resorts/*}.
+Two queries serve it. The first places a window function \emph{before} \texttt{ORDER BY}/\texttt{LIMIT}, so a single
+scan yields both the standings and the freshness timestamp; the second computes a skier's rank with
+filtered aggregates rather than a self-join, returning \texttt{verticalToPassNext} --- the concrete
+feet needed to overtake the skier above. The tie-break (\texttt{vertical DESC, skier\_id}) is
+identical in both, so a displayed rank always agrees with the displayed list.
+
+What makes these tools rather than HTTP clients is the layer between the model and the network:
+\textbf{argument validation} (the model proposes, \texttt{\_validate} decides --- this closed a real
+bug where a guessed \texttt{resortID} retrieved another resort's opening hours for a skier who had
+never been there); a \textbf{per-run memo} keyed on \texttt{sha256} of canonically sorted arguments,
+so a planner that asks twice pays once; \textbf{error classification} (404 $\to$ not a failure, a
+skier with no swipes is a valid answer; 429 $\to$ transient, honouring \texttt{Retry-After}; 5xx
+$\to$ transient; other 4xx $\to$ permanent, never retried); and a per-tool breaker. Each result is
+projected down to the fields the agent uses before entering the prompt, so a 40-lift day becomes a
+handful of tokens rather than a JSON dump.
+
+\subsection{Retrieval, and a conclusion that reversed}
+
+The corpus is 450 chunks: 400 lift chunks (10 resorts $\times$ 40) and 50 resort chunks (hours,
+trails, conditions, amenities, overview), mean length 89 tokens. \texttt{retrieval/bm25.py} is
+Okapi BM25 ($k_1=1.5$, $b=0.75$, non-negative idf) over an inverted index. The formula was not the
+hard part; tokenization was, and two bugs each cost real accuracy:
+
+\begin{itemize}
+\item \textbf{Decimals were split.} \texttt{1.7} became \texttt{1} and \texttt{7}; because
+\texttt{7} then appeared in nearly every lift chunk its idf collapsed and \textbf{lift 7 became
+unfindable}. Fixed by matching decimal- and colon-joined numbers as single tokens.
+\item \textbf{The first stemmer was worse than none.} It mapped \texttt{minutes} $\to$
+\texttt{minut} while leaving \texttt{minute} alone, so two inflections of one word stopped matching
+--- the opposite of the purpose. The rewrite is conservative (\texttt{-ies}$\to$\texttt{y};
+\texttt{-ing}/\texttt{-ed} only if $\ge 4$ characters remain; \texttt{-es} whole only after a
+sibilant), verified by asserting that 12 inflection pairs collapse \emph{and} 8 look-alike words
+survive intact.
+\end{itemize}
+
+Together these took keyword hit@1 from \textbf{70\% to 100\%}. Both were found by reading the
+per-term score contributions that \texttt{explain()} returns, not by a test.
+
+The bonus vector store (\texttt{retrieval/vectors.py}) is LSA: TF--IDF reduced to 128 dimensions by
+truncated SVD, searched by cosine, with a hybrid mode fusing both rankings by reciprocal rank.
+Build: 676-term vocabulary, 0.892 explained variance, 93\,ms. A pretrained encoder was rejected
+because it means torch and hundreds of megabytes of weights to search 450 chunks.
+
+\textbf{This section reported the opposite conclusion until the evaluation set was large enough to
+support one.} Over 19 labelled queries the three modes were indistinguishable at top-1 (12/19 each)
+and BM25 kept the default. Over 63 --- every resort, every chunk kind, same three groups:
+
+\begin{center}\footnotesize\setlength{\tabcolsep}{5pt}
+\begin{tabular}{@{}lrrrrrrr@{}}
+\toprule
+ & & \multicolumn{2}{c}{\textbf{BM25}} & \multicolumn{2}{c}{\textbf{Vector}} & \multicolumn{2}{c}{\textbf{Hybrid}} \\
+\cmidrule(lr){3-4}\cmidrule(lr){5-6}\cmidrule(lr){7-8}
+\textbf{Query group} & \textbf{n} & hit@1 & hit@3 & hit@1 & hit@3 & hit@1 & hit@3 \\
+\midrule
+keyword --- the phrasing the agent sends & 30 & 29 & 30 & 29 & 30 & \textbf{30} & 30 \\
+paraphrase --- other words, still in corpus & 21 & 5 & 10 & 7 & 13 & \textbf{9} & \textbf{13} \\
+unseen --- vocabulary absent from corpus & 12 & 2 & 3 & 2 & \textbf{5} & \textbf{3} & \textbf{5} \\
+\midrule
+\textbf{all} & \textbf{63} & 36 (57\%) & 43 & 38 (60\%) & 48 & \textbf{42 (67\%)} & \textbf{48} \\
+\bottomrule
+\end{tabular}\end{center}
+
+Hybrid wins every group: \textbf{67\% against 57\%} at hit@1, and \textbf{43\% against 24\%} on
+paraphrases, which are most of what a person actually types. Mean search latency is 0.02\,ms for
+BM25 against 0.07\,ms for hybrid --- both irrelevant beside a model call --- so
+\texttt{RETRIEVAL\_MODE} now defaults to \texttt{hybrid}.
+
+Three readings matter more than which index won. \textbf{Nineteen queries could not resolve a
+ten-point difference}; the first measurement was correctly labelled and correctly scored, merely
+underpowered, and an evaluation set that is too small does not report ``insufficient data'' --- it
+returns a confident wrong answer indistinguishable from a right one. \textbf{The wrong conclusion
+was the comfortable one}: ``the simpler thing won, so we shipped the simpler thing'' reads like
+good engineering judgement, which is why it went unchallenged. And \textbf{the SVD still cannot
+invent vocabulary} --- it relates ``powder'' to ``storm'' because they co-occur here, but cannot
+relate ``spinning'' to ``last chair'' when ``spinning'' appears nowhere in 450 chunks. That gap is
+the honest argument for a pretrained embedding: not ``vectors are better'', but ``a model that has
+read more English than our corpus is better at words our corpus does not contain''.
+
+\subsection{The agent loop}
+
+Plan $\to$ act $\to$ observe, repeated, then compose. A real run against the live stack: 3 steps,
+5 model calls, 5{,}001\,ms, tool order \texttt{get\_skier\_stats} $\to$
+\texttt{get\_resort\_leaderboard} $\to$ \texttt{search\_resort\_info}, answer composed from 11
+grounded facts.
+
+An agent loop is an unbounded \texttt{while} around a paid network call, so it gets three
+independent stops; any one alone is a liveness bug.
+
+\begin{center}\footnotesize\setlength{\tabcolsep}{5pt}
+\begin{tabular}{@{}ll>{\raggedright\arraybackslash}p{3.5in}@{}}
+\toprule
+\textbf{Guard} & \textbf{Setting} & \textbf{Stops} \\
+\midrule
+Step count & \texttt{AGENT\_MAX\_STEPS} = 4 & a planner that keeps asking \\
+Wall-clock deadline & \texttt{AGENT\_DEADLINE\_MS} = 20000 & slow calls that each individually succeed \\
+Compose reserve & \texttt{LLM\_TIMEOUT\_MS} + 500 & planning starving composing \\
+\bottomrule
+\end{tabular}\end{center}
+
+The third was found by measurement, not reasoning: in an early run \textbf{4 of 30 jobs} finished
+with ``deadline exceeded before composing'' --- the loop had spent its whole budget gathering
+evidence with nothing left to write the sentence. The loop condition now reserves time for the
+final call and each call's timeout is clamped to the remaining budget; that failure mode went to
+\textbf{zero}.
+
+\texttt{POST /concierge/ask} returns \textbf{202 with a job handle in about 4\,ms} while the run
+itself takes about 5{,}000\,ms, so no request thread is held across a model call. RabbitMQ carries
+the job (publisher confirms on), a worker pool consumes it, and \texttt{concierge\_jobs} holds the
+state machine. Arithmetic happens in \texttt{agent/facts.py} before the model sees anything.
+
+\subsection{How the context is bounded}\label{sec:pb-context}
+
+The budget is fixed \textbf{before anything is retrieved}. Retrieval is fitted to the budget; the
+budget is never grown to fit retrieval.
+
+\begin{center}\footnotesize\setlength{\tabcolsep}{5pt}
+\begin{tabular}{@{}lr>{\raggedright\arraybackslash}p{3.4in}@{}}
+\toprule
+\textbf{Section} & \textbf{Share} & \textbf{Enforcement} \\
+\midrule
+\textbf{Total prompt} & 1600 & hard ceiling; nothing is sent above it \\
+system instructions & $\sim$70 & fixed text, measured rather than assumed \\
+question & 120 & truncated at a sentence boundary if longer \\
+facts (tool results) & 700 & projected down inside each tool; trimmed from the end if still over \\
+retrieval & 500 & top-$k$ chunks, each capped at \texttt{CHUNK\_TOKEN\_CAP} = 160 \\
+completion reserve & 300 & sent as \texttt{max\_tokens}, on top of the prompt \\
+\bottomrule
+\end{tabular}\end{center}
+
+The shares deliberately sum to less than the ceiling; the slack absorbs chat framing.
+\textbf{Retrieval is bounded three times over}: 20 candidates are scored, \texttt{RETRIEVAL\_K} = 4
+are considered, and however many of those \emph{fit the 500-token share} are sent --- in practice
+three, since the mean chunk is 89 tokens.
+
+Two properties make this a real bound rather than a nominal one.
+\textbf{(1) Every section is measured with the same counter the model bills with.}
+\texttt{tokens.py} is byte-identical in the concierge and in the mock, and a test asserts it; a
+budget measured with a different ruler than the biller's is not a budget.
+\textbf{(2) Overflow drops whole items in a fixed priority order} --- retrieval first (the answer is
+made of the facts; retrieval is the least load-bearing thing in the prompt), then facts from the
+end. Nothing is truncated mid-sentence, because \textbf{half a sentence of evidence is worse than
+none}: the model composes around a fragment as though it were complete and produces a confident
+wrong answer, whereas dropping it whole produces a correct shorter one.
+
+A tighter cap (\texttt{TOOL\_MESSAGE\_TOKEN\_CAP} = 200) applies to tool results inside the
+\emph{planner} conversation, because those persist in the message list and are charged once per
+remaining step rather than once.
+
+Measured, from a real job: \texttt{prompt 650 tokens of a 1600 budget (+300 reserved)}, sections
+\texttt{\{facts 176, system 70, question 14, retrieval 377\}}, retrieval \texttt{k=4 of 20 scored,
+4 included, 0 dropped}. Measured under deliberate stress --- 40 facts and 40 chunks forced into the
+same budget --- \texttt{prompt 1198 tokens, 33 chunks dropped, 31 facts dropped}, still within
+1600. Every job row stores this budget report: sections, what was considered, included and dropped,
+and whether the result was within budget, so the accounting is auditable per request rather than
+asserted once.
+
+One bug is worth recording: the retrieval block initially overran its 500-token share, reaching
+\textbf{525}, because the block header and per-chunk \texttt{[id]} prefixes were not counted. The
+budget was honest about everything except its own formatting.
+
+\subsection{The end-of-day recap agent}
+
+The same loop with a fixed question, written to \texttt{concierge\_recaps}, primary-keyed on
+\texttt{(skier\_id, day\_id, resort\_id)}. The write began as \texttt{ON CONFLICT DO NOTHING},
+which is right for the case it was written for --- RabbitMQ redelivers when a worker dies without
+acking, so a crash \emph{expects} the job to run twice --- and silently wrong for one nobody had
+considered: \textbf{a day is not over because a recap was written about it}. A recap generated at
+noon kept claiming ``26 runs'' after the skier took another thirty, with no path to correction.
+
+Idempotent must not mean frozen. The conflict clause now updates only when this run saw strictly
+more runs than the stored copy, so a redelivery re-reads the same day, compares equal and writes
+nothing, while a genuinely later run refreshes --- and a late-arriving \emph{smaller} reading is
+ignored, because out-of-order delivery is normal rather than exceptional. The cheap
+read-before-run layer needed the same correction: it now checks freshness with \textbf{one tool
+call --- no model, no tokens, a few milliseconds} --- against the $\sim$4\,s and five model calls
+that regenerating costs, and the same function guards the API's synchronous fast path so the two
+cannot disagree. It \textbf{fails fresh}: if the stats service is unreachable the stored recap is
+served, because regenerating would need the very service that is down.
+
+\subsection{Capacity and overload control}\label{sec:pb-capacity}
+
+Measured service rate was $\sim$1.9 jobs/s per worker, so saturation sits just under 2/s. Above it
+the failure was linear, not a cliff --- at 6/s, depth 80.9, p50 42{,}849\,ms, drain 82\,s, with 0
+failed and 0 degraded. That is a \emph{stable} failure but still a bad one, and the defect is
+\textbf{admission control, not stability}: the system accepted every request, answered some after
+84 seconds, spent five model calls each on answers nobody would wait for, and would have gone on
+accepting until 20{,}000 jobs were queued.
+
+\begin{center}\footnotesize\setlength{\tabcolsep}{5pt}
+\begin{tabular}{@{}ll>{\raggedright\arraybackslash}p{3.2in}@{}}
+\toprule
+\textbf{Mechanism} & \textbf{Trigger} & \textbf{Effect} \\
+\midrule
+Shed at the door & oldest queued job waited $>$ 15\,s & 503 + \texttt{Retry-After} \\
+Don't pay for stale work & job waited $>$ 45\,s & skip the model; answer from tool results, $\sim$25\,ms, 0 tokens \\
+Degrade quality, not correctness & queue depth $>$ 20 & plan deterministically: 5 model calls $\to$ 1 \\
+\dots before the depth is there to see & arrivals $>$ completions over 10\,s & the same cheap plan, while the queue is still short \\
+\bottomrule
+\end{tabular}\end{center}
+
+\textbf{The invariant across all four: the saving comes out of the planning, never the evidence.}
+Both cheap paths still call all three tools, and two tests assert exactly that. Shedding decides on
+\textbf{waiting time, not queue depth} --- a depth of 40 is comfortable with twenty workers and
+hopeless with one, while ``the oldest job has waited twenty seconds'' means the same in both and
+needs no retuning --- and it \textbf{fails open}, because refusing traffic when a health check
+breaks is worse than the overload it guards against.
+
+\begin{center}\footnotesize\setlength{\tabcolsep}{5pt}
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+ & \multicolumn{3}{c}{\textbf{1 worker, before $\to$ after}} & \multicolumn{3}{c}{\textbf{3 workers}} \\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}
+\textbf{Rate} & \textbf{depth} & \textbf{p50 (ms)} & \textbf{drain} & \textbf{depth} & \textbf{p50 (ms)} & \textbf{drain} \\
+\midrule
+1/s & 0.0 $\to$ 0.0 & 3{,}944 $\to$ 3{,}981 & 2.0\,s & 0.0 & 3{,}879 & 2.0\,s \\
+2/s & 1.2 $\to$ 1.1 & 4{,}592 $\to$ 4{,}726 & 4.1\,s & 0.0 & 1{,}198 & 2.0\,s \\
+3/s & 19.5 $\to$ \textbf{12.7} & 13{,}605 $\to$ \textbf{8{,}154} & \textbf{10.1\,s} & 0.0 & 1{,}154 & 2.0\,s \\
+4/s & 40.1 $\to$ \textbf{16.2} & 23{,}879 $\to$ \textbf{6{,}526} & \textbf{11.1\,s} & 0.0 & 3{,}408 & 3.0\,s \\
+6/s & 80.9 $\to$ \textbf{20.7} & 42{,}849 $\to$ \textbf{5{,}338} & \textbf{10.1\,s} & \textbf{0.0} & \textbf{1{,}034} & \textbf{1.0\,s} \\
+9--18/s & --- & --- & --- & 2.8--27.1 & 1{,}921--3{,}038 & 1.0--4.1\,s \\
+\bottomrule
+\end{tabular}\end{center}
+
+At 3$\times$ capacity on one worker, \textbf{p50 improved 8$\times$}, depth 4$\times$, drain
+8$\times$; cost fell \$8.52 $\to$ \$6.14 per 1K with \textbf{zero} degraded answers. Below capacity
+nothing changed, which is the point: the machinery is invisible until needed. Scaling to three
+workers moves the saturation point from just under 2/s to about \textbf{15/s} --- roughly
+7$\times$ capacity for 3$\times$ the workers, better than linear, because three workers keep the
+queue shallow enough that each job is more likely to be planned cheaply, so added capacity and
+reduced per-job cost compound. 0 failed jobs at every rate.
+
+\paragraph{Findings that matter more than the numbers.}
+\textbf{It became a feedback loop.} Depth within the 6/s phase went 20.2 $\to$ 21.3 --- flat. Depth
+rises to the threshold, the cheap planner engages, throughput jumps about fivefold, depth stops
+climbing. No controller was designed; one fell out of putting a threshold on a queue.
+\textbf{Higher load gave better latency} --- p50 at 6/s beat 4/s, because the threshold was crossed
+sooner. That inversion is a real property of \emph{reactive} adaptation and was an honest weakness,
+since jobs arriving before the crossing pay full price. It has since been removed: the predictive
+trigger compares arrivals with completions, and under a forced overload
+\texttt{jobs.predictedPressure} and \texttt{jobs.adaptivePlanner} came back \textbf{equal at 121},
+meaning every engagement happened while the queue was still shallow and depth never got to be the
+trigger at all.
+
+\input{part-b-loadtest}
+
+\input{part-b-coursemock}
+
+\input{part-b-cost}
+
+\input{part-b-tradeoffs}
+
+\subsection{Limitations}
+
+Of seven limitations identified in the parts reported here, five were closed with code and
+measured evidence; one of those reversed the finding it was attached to. The reactive trigger
+(above) is fixed; shedding and stale-skip, previously never observed firing, are now demonstrated
+--- \textbf{78 of 237 requests refused}, every refusal carrying \texttt{Retry-After}; the frozen
+recap is refreshable; and single-worker capacity is now measured at three. An eighth, that the
+circuit breaker was per-process, belongs to the resilience layer and is reported with it.
+
+Two remain, stated plainly. \textbf{The LLM is a mock}, so answer-quality numbers measure the
+grounding pipeline rather than a real model's prose --- though three contract tests pin the client
+to the OpenAI chat-completions shape (path, bearer auth, request body, \texttt{choices}/
+\texttt{usage} fields, 429 + \texttt{Retry-After}), so a real provider is a configuration change
+with no code change. \textbf{The 63 retrieval queries were written by someone who had read the
+corpus}, so absolute hit rates are optimistic; the relative ordering is unaffected, since all three
+modes are scored against identical labels.
+
+One measurement is worth flagging because it reads backwards. Under the slow-tail profile
+(\S\ref{sec:pb-loadtest}) the median \emph{fell}, from 4{,}082\,ms to 525\,ms, which looks like
+the degraded system outperforming the healthy one. It is the opposite: the distribution splits,
+and three in five answers return in under a second only because the model was never called and
+the answer was templated from the tool results. A p50 quoted on its own from that run would be
+evidence for a conclusion the data does not support, which is why the percentiles in that section
+are reported over answered requests and alongside the degraded count rather than by themselves.
+
+\subsection{Reproducing the numbers}
+
+\begingroup\footnotesize
+\begin{verbatim}
+cd deployment/local && docker compose up -d   # 55432 / 55672 / 18080 / 8090 / 8091 / 9000
+cd concierge
+python -m pytest -q                 # 83 tests
+python scripts/verify.py            # 30 end-to-end checks, all five deliverables
+python scripts/compare_retrieval.py # retrieval table (63 queries)
+python scripts/degrade.py           # degradation under injected faults
+python scripts/saturation.py        # capacity table
+python scripts/evidence.py recap    # the conditional upsert, against real Postgres
+docker compose -f docker-compose.yml -f overload.yml up -d
+python scripts/evidence.py shed     # a real 503 with a real Retry-After
+\end{verbatim}
+\endgroup
+
+\texttt{verify.py} prints PASS/FAIL per claim against the running stack: that the loop planned and
+bounded itself, that both services were called as tools, that retrieval happened inside the loop,
+that the answer is grounded in tool results, that submission did not block, that the prompt fitted
+its budget and reported its own drops, and that the recap is idempotent.
+
+\endgroup

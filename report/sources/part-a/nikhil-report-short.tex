@@ -1,0 +1,50 @@
+\documentclass[11pt]{article}
+\usepackage[margin=0.8in]{geometry}
+\usepackage{lmodern,microtype,booktabs,graphicx,xcolor,float}
+\usepackage[T1]{fontenc}
+\usepackage[hidelinks]{hyperref}
+\setlength{\parskip}{4pt}\setlength{\parindent}{0pt}
+\begin{document}
+{\LARGE\bfseries SkiTrak A4, Part A: making the read path faster}\\[3pt]
+Nikhil Pawar \quad\textbullet\quad Detailed report (all runs, method, tradeoffs):
+\href{https://github.khoury.northeastern.edu/nikhilpawar06/skitrak-a4/blob/nikhil/report/part-a/nikhil-report.pdf}{\texttt{report/part-a/nikhil-report.pdf}}
+
+\section*{Baseline: why my A3}
+\begin{itemize}\itemsep0pt
+\item Blind review of all four A3s; two models ranked them the same way. Mine scored \textbf{23/30}, next best 19.
+\item Only design with \textbf{3 RabbitMQ brokers}, and the only one with \textbf{failure tests measured at load}.
+\item Weak spot: the \textbf{read path was never load-tested}, and the graded test is 70\% reads. So Part A works on reads.
+\end{itemize}
+
+\section*{The two optimizations}
+\begin{itemize}\itemsep0pt
+\item \textbf{1. Cache:} each server keeps recent skier stats in memory (Caffeine, 10 s TTL).
+\texttt{?after=} skips the cache, so skiers still see their own new swipes.
+\item \textbf{2. Connection pool:} tested 8, 16, 32 and 64 DB connections per server, kept 32.
+\end{itemize}
+
+\section*{Results}
+\begin{table}[H]\centering
+\begin{tabular}{@{}lll@{}}\toprule
+Test (1,000 JMeter users, 70\% reads) & Before & After\\\midrule
+Max throughput (skewed reads) & 17.4K req/s & \textbf{44.7K req/s (+156\%)}\\
+Max throughput (uniform reads) & 26.8K req/s & \textbf{32.0K req/s (+19\%)}\\
+DB work at a fixed 10K req/s & 14.1K tx/s, 47\% CPU & \textbf{7.0K tx/s ($-$51\%), 29\% CPU}\\
+Graded test, 333 req/s & 15 ms median & 15 ms (system idle either way)\\\bottomrule
+\end{tabular}
+\end{table}
+\includegraphics[width=\linewidth]{images/max_rate.png}
+\includegraphics[width=\linewidth]{images/resources.png}
+
+\section*{What I learned}
+\begin{itemize}\itemsep0pt
+\item \textbf{The database CPU is the real bottleneck.} A bigger pool gave \textbf{no gain}: it just moved the queue
+into Postgres and raised DB CPU (41\% $\rightarrow$ 53\%).
+\item \textbf{Fewer queries beat more connections.} The cache halved DB work and more than doubled max throughput.
+\item \textbf{Tradeoff:} stats can be up to 10 s old for other viewers. Hit rate depends on the read pattern:
+54\% uniform and 77\% skewed at high load, about 1\% at the light graded load.
+\item \textbf{Which number matters:} real reads are skewed (today's skiers re-check their own stats), so \textbf{+156\%} is the realistic case and \textbf{+19\%} (uniform) is the worst-case floor.
+\item \textbf{Measure carefully:} a JMeter timer bug silently removed the rate cap, and an early ``23.4K'' pool result
+didn't reproduce, so I don't use it.
+\end{itemize}
+\end{document}

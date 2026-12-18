@@ -1,0 +1,248 @@
+% Presentation copy of Part B. Agent and a worked example first, then evidence, then the full
+% detailed report as an appendix. Built to be talked through, so the body is short lines and big
+% figures and the prose lives in the appendix.
+%   tectonic report_preethi_present.tex
+\documentclass[11pt]{article}
+\usepackage[margin=0.8in]{geometry}
+\usepackage{lmodern,microtype,booktabs,graphicx,xcolor,float,amsmath,array}
+\usepackage[T1]{fontenc}
+\usepackage{enumitem}
+\usepackage{tcolorbox}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,fit}
+\usepackage[hidelinks]{hyperref}
+\usepackage{caption}
+\setlength{\parskip}{4pt}\setlength{\parindent}{0pt}
+\setlength{\emergencystretch}{3em}\sloppy
+\setlist{nosep,leftmargin=*}
+\captionsetup{font=small,skip=3pt}
+\definecolor{ink}{HTML}{1F4E79}
+\definecolor{warm}{HTML}{C55A11}
+
+\begin{document}
+
+{\LARGE\bfseries The SkiTrak Concierge}\\[2pt]
+{\large CS6650 Assignment 4, Part B \quad\textbullet\quad Preethi Gajawada}
+
+\vspace{4pt}
+\textcolor{ink}{\rule{\linewidth}{1pt}}
+
+\textbf{The design principle:} the model is a slow, flaky, expensive downstream dependency that
+happens to speak English. So it sits behind a queue, a breaker, a timeout and a token budget.
+\textbf{Its corollary shaped everything: the model is never the source of a number.} Every figure
+in an answer is computed in Python from a tool result, handed to the model as a fact, and
+templated into the sentence. The model chooses words. It never does arithmetic.
+
+\section*{1 \quad The agent}
+
+A skier asks a question in English. The agent plans which tools to call, calls them, retrieves
+from a resort-information corpus, and composes an answer from what it gathered --- bounded at
+every step.
+
+\begin{center}
+\begin{tikzpicture}[
+  box/.style={draw=ink, rounded corners, align=center, font=\small, inner sep=5pt, minimum height=0.95cm},
+  tool/.style={draw=warm, rounded corners, align=center, font=\footnotesize, inner sep=4pt, minimum height=0.7cm},
+  arrow/.style={-{Latex[length=2mm]}, thick, draw=ink},
+  note/.style={font=\scriptsize\itshape, text=gray}]
+\node[box] (q) {Question};
+\node[box, right=0.8cm of q] (plan) {\textbf{Plan}\\[-1pt]{\scriptsize the model picks a tool}};
+\node[tool, right=1.1cm of plan, yshift=0.95cm]  (t1) {\texttt{get\_skier\_stats}};
+\node[tool, right=1.1cm of plan]                 (t2) {\texttt{get\_resort\_leaderboard}};
+\node[tool, right=1.1cm of plan, yshift=-0.95cm] (t3) {\texttt{search\_resort\_info} (BM25 + vectors)};
+\node[box, right=1.1cm of t2] (comp) {\textbf{Compose}\\[-1pt]{\scriptsize from facts only}};
+\node[box, right=0.8cm of comp] (a) {Answer};
+\draw[arrow] (q) -- (plan);
+\draw[arrow] (plan) -- (t1); \draw[arrow] (plan) -- (t2); \draw[arrow] (plan) -- (t3);
+\draw[arrow] (t1) -- (comp); \draw[arrow] (t2) -- (comp); \draw[arrow] (t3) -- (comp);
+\draw[arrow] (comp) -- (a);
+\draw[arrow, dashed] (t2) to[out=250, in=290, looseness=1.4] node[below, note, yshift=-1pt]{gather again, at most 4 steps} (plan);
+\end{tikzpicture}
+\end{center}
+
+\vspace{-4pt}
+\begin{center}\small
+\begin{tabular}{@{}ll@{}}
+\toprule
+\textbf{Bounded by} & \textbf{Because} \\
+\midrule
+4 steps & a loop that plans forever answers nobody \\
+20\,s deadline & with a reserve so composing is never cut off mid-sentence \\
+1{,}600-token prompt & cost per call is the one factor the agent controls \\
+Submit returns \texttt{202} & the skier never waits on the model to get a handle \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection*{1.1 \quad A real request, end to end}
+
+Not an illustration --- this is a job run against the live stack, copied verbatim.
+
+\begin{tcolorbox}[colback=black!3, colframe=ink!55, boxrule=0.5pt, arc=2pt,
+                  fontupper=\footnotesize\ttfamily, left=5pt, right=5pt, top=4pt, bottom=4pt]
+POST /concierge/ask \{"skierID": 1234, "resortID": 2, "dayID": 1,\\
+\phantom{POST /concierge/ask }"question": "How did I do today compared with everyone else on the mountain?"\}\\[3pt]
+$\rightarrow$ \textbf{202 Accepted in 26 ms} \quad jobId 3b4618b8…\\
+$\rightarrow$ GET /concierge/jobs/3b4618b8… \quad \textbf{done after 4{,}970 ms}
+\end{tcolorbox}
+
+\vspace{-2pt}
+\begin{center}\small
+\begin{tabular}{@{}llrl@{}}
+\toprule
+\textbf{Step} & \textbf{Tool} & \textbf{Latency} & \textbf{Arguments the agent chose} \\
+\midrule
+1 & \texttt{get\_skier\_stats}        & 17.2\,ms  & \texttt{\{skierID: 1234\}} \\
+2 & \texttt{get\_resort\_leaderboard} & 9.3\,ms   & \texttt{\{resortID: 2, dayID: 1, limit: 10, skierIDs: [1234]\}} \\
+3 & \texttt{search\_resort\_info}     & 151.8\,ms & \texttt{\{resortID: 2, k: 4, query: "How did I do today…"\}} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\begin{tcolorbox}[colback=ink!5, colframe=ink, boxrule=0.8pt, arc=2pt, left=6pt, right=6pt,
+                  top=5pt, bottom=5pt, title={\small\bfseries The answer}]
+\small You skied \textbf{5{,}806 vertical feet} across \textbf{24 runs} today. Your favourite lift
+was \textbf{Catamount Flyer (lift 4)}, ridden 2 times. That puts you at \textbf{282nd of 692
+skiers} at resort 2 today on the resort leaderboard. The skier one place above you is \textbf{12
+vertical feet} ahead. Head for \textbf{Birchline Skyway (lift 25)} --- 368 feet a ride, so 1 more
+lap (about 1.8 minutes of riding) would move you up a place. Averages 190 inches, most of it made.
+Ski safe out there.
+\end{tcolorbox}
+
+\textbf{Every bold number came from a tool, not the model.} The vertical and the run count are the
+stats API; the rank and the 12-foot gap are the leaderboard; the lift recommendation is arithmetic
+over the leaderboard gap divided by that lift's feet-per-ride; the snow note is a retrieved chunk.
+The model received all of it as a \texttt{FACTS} block and wrote the sentences around it. This job
+cost \textbf{\$0.0076} --- 5 model calls, 1{,}613 prompt and 183 completion tokens.
+
+\subsection*{1.2 \quad The budget is enforced, not hoped for}
+
+\texttt{verify.py} drives the running stack and asserts each requirement separately. Context
+assembly, verbatim:
+
+\begin{tcolorbox}[colback=black!3, colframe=black!35, boxrule=0.5pt, arc=2pt,
+                  fontupper=\scriptsize\ttfamily, left=5pt, right=5pt, top=4pt, bottom=4pt]
+from a real job:\\
+\phantom{xx}prompt 656 tokens of a 1600 budget (+300 reserved for the reply)\\
+\phantom{xx}sections: \{"facts": 176, "system": 70, "question": 14, "retrieval": 383\}\\
+\phantom{xx}retrieval: k=4 of 20 scored, 4 included, 0 dropped\\[3pt]
+stress test - 40 facts and 40 chunks offered into the same budget:\\
+\phantom{xx}prompt 1198 tokens, 33 chunks dropped, 31 facts dropped\\
+\phantom{xx}[PASS] an oversized context is still capped\\
+\phantom{xx}[PASS] what was dropped is recorded, not silently lost
+\end{tcolorbox}
+
+\textbf{83 unit and integration tests} and \textbf{30 end-to-end checks} against a live stack, all
+passing.
+
+\section*{2 \quad Under load}
+
+Same plan, 4 jobs/s for 300\,s, one worker, 2{,}000 seeded skiers. Only the injected fault
+changes. Percentiles are over \emph{answered} requests --- a 45\,ms \texttt{503} is a refusal, not
+a fast answer.
+
+\begin{table}[H]\centering\small
+\begin{tabular}{@{}lrrrrrr@{}}\toprule
+& \multicolumn{2}{c}{\textbf{healthy}} & \multicolumn{2}{c}{\textbf{40\% tail @ 15\,s}}
+& \multicolumn{2}{c}{\textbf{30\% rate limited}}\\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}\cmidrule(lr){6-7}
+& our mock & course & our mock & course & our mock & course\\\midrule
+p50       & 4{,}082\,ms & 1{,}040\,ms & 525\,ms & 1{,}535\,ms & 7{,}104\,ms & 1{,}534\,ms\\
+p95       & 7{,}097\,ms & 1{,}542\,ms & 21{,}842\,ms & 24{,}965\,ms & 12{,}239\,ms & 2{,}561\,ms\\
+Shed (503)& 0 & 0 & 190 & 245 & 0 & 0\\
+Degraded  & 0 & 0 & 816/983 & 600/963 & 237/1{,}193 & 223/1{,}231\\
+Cost/1K   & \$4.69 & \$2.01 & \$0.70 & \$0.76 & \$3.18 & \$1.64\\
+Peak queue& 25 & \textbf{1} & 64 & 58 & 49 & \textbf{7}\\
+\textbf{Failed} & \textbf{0} & \textbf{0} & \textbf{0} & \textbf{0} & \textbf{0} & \textbf{0}\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]\centering
+\includegraphics[width=\linewidth]{images/p3a-async/queue_depth.png}
+\caption{Queue depth and the age of the oldest waiting job, once a second, against the 15\,s
+admission limit. Healthy sawtooths and never approaches it. The slow tail is \emph{episodic} ---
+the backlog builds to 64 and crosses the limit twice; the vertical drops are shedding clearing the
+head of the queue. Rate limiting has a lower peak but a far higher floor, because retries stretch
+every job instead of stalling some. ``Running'' sits flat at 8 throughout --- the worker's
+concurrency ceiling --- so overload shows in the backlog, not the worker.}
+\end{figure}
+
+\begin{figure}[H]\centering
+\includegraphics[width=\linewidth]{images/p3a-async/jmeter_latency.png}
+\caption{End-to-end latency per answered job, from the samples behind the table. The change
+between columns is not a level shift: rate limiting lifts the whole band and keeps its shape,
+while the slow tail \emph{splits} the population --- most jobs drop to the floor, a minority
+climbs off the top of the axis. That is the 525\,ms p50 and the 43.9\,s p99 at the same time.}
+\end{figure}
+
+\section*{3 \quad What an answer costs}
+
+Every billed token arrives in the model's \texttt{usage} block, so the model rests on one
+identity, checked rather than assumed --- worst drift across every run, \textbf{\$0.000000}:
+\[\text{cost}=\tfrac{\text{prompt}}{1000}\times\$0.003+\tfrac{\text{completion}}{1000}\times\$0.015\]
+Tokens are not the lever; \emph{calls} are. So
+\(\text{cost per answer}=\text{calls per answer}\times\text{cost per call}\), with the token budget
+holding the second factor still and both savings acting on the first.
+
+\begin{table}[H]\centering\small
+\begin{tabular}{@{}lrrl@{}}\toprule
+Lever & Calls/answer & Cost/1K & Measured by\\\midrule
+None (healthy)                    & 2.18 & \$4.69 & ---\\
+\textbf{Fallback} (83\% degraded) & 0.30 & \textbf{\$0.70} & the slow-tail profile above\\
+\textbf{Cache} (89\% hit rate)    & 0.39 & \textbf{\$0.69} & six runs varying only the hot set\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+A hit costs nothing, so the obvious model is that a hit rate $h$ scales the bill by $(1-h)$.
+\textbf{It is wrong}: exact at a 12\% hit rate, short by 36\% at 89\%. The cache removes the load
+the adaptive planner fires on, so a good cache switches the other cost control off --- its share
+of jobs falls 75\%\,$\rightarrow$\,38\% and calls per \emph{uncached} answer rise
+2.08\,$\rightarrow$\,3.48. The two are substitutes; their separate savings do not multiply.
+
+\section*{4 \quad What I learned}
+
+\begin{itemize}
+\item \textbf{A p50 that improves can be the bad news.} Under the worst fault the median
+\emph{fell} to 525\,ms --- eight times quicker than healthy. The distribution had split: three in
+five answers returned in under a second only because the breaker had given up on the model and the
+answer was templated from tool results already gathered. Quoting that p50 alone would argue the
+degraded system beats the healthy one.
+\item \textbf{I was measuring an empty database for three campaigns.} The plan drew skier ids from
+100{,}000 against a database holding 2{,}000, over 10 resorts and 60 days against 3 and 1. About
+one request in ten thousand touched real data. Re-run properly, cost per answer was \textbf{35\%
+higher}; latency barely moved, which is exactly why it survived so long.
+\item \textbf{The course's mock is the gentler test, not the harsher one.} At the same load its
+queue peaks at \textbf{one job}. One model call per job instead of 2.18 puts 4/s far inside
+capacity, so the backlog, the shedding and the overload control barely engage.
+\item \textbf{Degrading is the decision this design is built on, and it is not obviously right.}
+It trades answer quality first and deliberately --- 1{,}053 answers in one campaign were composed
+without the model, each flagged \texttt{degraded} to the caller. What it buys is the bottom row of
+the table: \textbf{zero failed jobs}, every profile, both mocks.
+\item \textbf{Two guards never fired.} \texttt{agent.deadlineExceeded} is zero everywhere: the
+model timeout and the breaker always intercept first, so the 20\,s deadline is a backstop, not a
+tuning knob. I planned to tune it; the sweep showed there was nothing to tune.
+\end{itemize}
+
+\vspace{3pt}
+{\footnotesize\textcolor{gray}{Runs: \texttt{load-tests/runs/concierge-\{ours-20261217-122444,
+course-20261217-130549\}}. Measured at \texttt{LLM\_TIMEOUT\_MS=6000} with a 5-consecutive-failure
+breaker; the resilience layer was retuned on \texttt{main} after these runs, so the figures
+describe that configuration and not the current default.}}
+
+\clearpage
+\appendix
+\renewcommand{\thesection}{\Alph{section}}
+\section*{Appendix \quad The detailed report}
+\addcontentsline{toc}{section}{Appendix}
+
+Everything below is the full write-up: the method behind each number, the retrieval comparison and
+the conclusion it reversed, the recap agent, capacity and overload control, both load campaigns in
+full, the cost model, the tradeoffs and the limitations.
+
+\setcounter{section}{0}
+\renewcommand{\thesection}{A.\arabic{section}}
+\input{part-b-concierge}
+
+\end{document}

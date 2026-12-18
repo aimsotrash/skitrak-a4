@@ -1,0 +1,11 @@
+# What the figures in the report are drawn with. Host-side only - none of this goes into a
+# service image, which is why it is here rather than in concierge/requirements.txt.
+#
+#   python3 -m venv .venv && source .venv/bin/activate
+#   pip install -r report/requirements.txt
+#
+# Used by report/plots.py (the assignment-3 endurance charts), report/plot_queue_depth.py
+# (queue depth under load) and report/plot_jmeter_latency.py (end-to-end latency). Everything
+# else those scripts import is standard library, and concierge/scripts/queue_sampler.py needs
+# nothing at all, so a laptop that only has to collect data does not need this file.
+matplotlib==3.11.2

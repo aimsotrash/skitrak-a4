@@ -1,0 +1,1 @@
+pool=32 ttl=10000 extra=-Jrate=100000000 -JhotPct=80 -JhotSkiers=20000

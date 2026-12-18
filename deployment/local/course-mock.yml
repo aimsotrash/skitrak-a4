@@ -1,0 +1,57 @@
+# Run the concierge against the COURSE's mock LLM instead of ours, for the graded numbers.
+#
+#   docker compose -f docker-compose.yml -f course-mock.yml up -d
+#   cd ../../load-tests/jmeter && ./run-concierge.sh --mock course all
+#   docker compose up -d                     # back to our mock
+#
+# Our mock stays on 9000 and is left running and untouched; this one takes 9001. Both can be up at
+# once, which is the point - the two sets of numbers are meant to sit side by side in the report.
+#
+# Two overrides on the concierge, and the second one is not cosmetic:
+#
+#   LLM_BASE_URL     point at the course's mock
+#   AGENT_PLANNER    deterministic, NOT the usual llm. Overridable:
+#                      AGENT_PLANNER=llm docker compose -f docker-compose.yml -f course-mock.yml up -d
+#                    which exercises the loop's own fallback instead (28/30 verify.py checks pass
+#                    that way; the 2 failures are the canned answer prose, not the agent)
+#
+# The course mock's MOCK_LLM_TOOL_CALL_RATE defaults to 0, so it never returns a tool call. Our
+# loop reads that correctly as "the planner has enough" and stops gathering, which would mean zero
+# tools and zero retrieval on every job. Raising the knob does not help: it then always returns
+# tools[0] with a hardcoded skierID. The deterministic planner calls stats, leaderboard and
+# retrieval in order, so the evidence is real and only the composing is done by the model.
+# tools/course-mock-llm/README.md has the detail. The report must state this difference.
+#
+# Profile knobs are read once at startup (there is no /admin/config), so the values below come
+# from the environment and the service is recreated between profiles. run-concierge.sh does that;
+# by hand it is:
+#   MOCK_LLM_TAIL_RATE=0.4 MOCK_LLM_TAIL_LATENCY_MS=15000 \
+#     docker compose -f docker-compose.yml -f course-mock.yml up -d course-mock-llm
+services:
+  course-mock-llm:
+    build:
+      context: ../../tools/course-mock-llm
+    environment:
+      MOCK_LLM_PORT: "9000"
+      # the course file's own defaults, overridable from the shell for the degraded profiles
+      MOCK_LLM_BASE_LATENCY_MS: "${MOCK_LLM_BASE_LATENCY_MS:-800}"
+      MOCK_LLM_JITTER_MS: "${MOCK_LLM_JITTER_MS:-400}"
+      MOCK_LLM_TAIL_RATE: "${MOCK_LLM_TAIL_RATE:-0.0}"
+      MOCK_LLM_TAIL_LATENCY_MS: "${MOCK_LLM_TAIL_LATENCY_MS:-6000}"
+      MOCK_LLM_ERROR_RATE: "${MOCK_LLM_ERROR_RATE:-0.0}"
+      MOCK_LLM_RATE_LIMIT_RATE: "${MOCK_LLM_RATE_LIMIT_RATE:-0.0}"
+      MOCK_LLM_TOOL_CALL_RATE: "${MOCK_LLM_TOOL_CALL_RATE:-0.0}"
+      # the same prices our cost model uses, so the two sets of runs are comparable
+      MOCK_LLM_PRICE_PER_1K_INPUT: "0.003"
+      MOCK_LLM_PRICE_PER_1K_OUTPUT: "0.015"
+    ports: ["9001:9000"]
+
+  concierge-api:
+    environment:
+      LLM_BASE_URL: http://course-mock-llm:9000
+      AGENT_PLANNER: "${AGENT_PLANNER:-deterministic}"
+
+  concierge-worker:
+    environment:
+      LLM_BASE_URL: http://course-mock-llm:9000
+      AGENT_PLANNER: "${AGENT_PLANNER:-deterministic}"

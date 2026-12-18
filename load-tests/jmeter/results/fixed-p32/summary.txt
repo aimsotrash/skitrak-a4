@@ -1,0 +1,31 @@
+WARN StatusConsoleListener The use of package scanning to locate plugins is deprecated and will be removed in a future release
+WARN StatusConsoleListener The use of package scanning to locate plugins is deprecated and will be removed in a future release
+WARN StatusConsoleListener The use of package scanning to locate plugins is deprecated and will be removed in a future release
+WARN StatusConsoleListener The use of package scanning to locate plugins is deprecated and will be removed in a future release
+Creating summariser <summary>
+Created the tree successfully using skitrak.jmx
+Starting standalone test @ 2026 Dec 15 12:08:08 GMT-08:00 (1797365288641)
+Waiting for possible Shutdown/StopTestNow/HeapDump/ThreadDump message on port 4445
+summary + 177880 in 00:00:21 = 8363.0/s Avg:    17 Min:     9 Max:  1055 Err:     0 (0.00%) Active: 709 Started: 709 Finished: 0
+summary + 295202 in 00:00:30 = 9840.1/s Avg:    18 Min:     9 Max:   307 Err:     0 (0.00%) Active: 1000 Started: 1000 Finished: 0
+summary = 473082 in 00:00:51 = 9227.3/s Avg:    18 Min:     9 Max:  1055 Err:     0 (0.00%)
+summary + 295675 in 00:00:30 = 9855.8/s Avg:    18 Min:     8 Max:   318 Err:     0 (0.00%) Active: 1000 Started: 1000 Finished: 0
+summary = 768757 in 00:01:21 = 9459.3/s Avg:    18 Min:     8 Max:  1055 Err:     0 (0.00%)
+summary + 299967 in 00:00:30 = 9998.9/s Avg:    16 Min:     8 Max:   259 Err:     0 (0.00%) Active: 1000 Started: 1000 Finished: 0
+summary = 1068724 in 00:01:51 = 9604.8/s Avg:    17 Min:     8 Max:  1055 Err:     0 (0.00%)
+summary + 299989 in 00:00:30 = 9999.6/s Avg:    15 Min:     8 Max:   230 Err:     0 (0.00%) Active: 1000 Started: 1000 Finished: 0
+summary = 1368713 in 00:02:21 = 9688.6/s Avg:    17 Min:     8 Max:  1055 Err:     0 (0.00%)
+summary + 300033 in 00:00:30 = 10000.1/s Avg:    15 Min:     8 Max:   247 Err:     0 (0.00%) Active: 1000 Started: 1000 Finished: 0
+summary = 1668746 in 00:02:51 = 9743.2/s Avg:    16 Min:     8 Max:  1055 Err:     0 (0.00%)
+summary + 299939 in 00:00:30 = 9999.0/s Avg:    15 Min:     8 Max:   243 Err:     0 (0.00%) Active: 1000 Started: 1000 Finished: 0
+summary = 1968685 in 00:03:21 = 9781.3/s Avg:    16 Min:     8 Max:  1055 Err:     0 (0.00%)
+summary + 299974 in 00:00:30 = 9998.8/s Avg:    17 Min:     8 Max:   272 Err:     0 (0.00%) Active: 1000 Started: 1000 Finished: 0
+summary = 2268659 in 00:03:51 = 9809.5/s Avg:    16 Min:     8 Max:  1055 Err:     0 (0.00%)
+summary + 299977 in 00:00:30 = 9999.6/s Avg:    16 Min:     9 Max:   264 Err:     0 (0.00%) Active: 1000 Started: 1000 Finished: 0
+summary = 2568636 in 00:04:21 = 9831.3/s Avg:    16 Min:     8 Max:  1055 Err:     0 (0.00%)
+summary + 300006 in 00:00:30 = 9999.5/s Avg:    16 Min:     9 Max:    99 Err:     0 (0.00%) Active: 1000 Started: 1000 Finished: 0
+summary = 2868642 in 00:04:51 = 9848.7/s Avg:    16 Min:     8 Max:  1055 Err:     0 (0.00%)
+summary +  94465 in 00:00:10 = 9932.2/s Avg:    16 Min:     9 Max:   237 Err:     0 (0.00%) Active: 0 Started: 1000 Finished: 1000
+summary = 2963107 in 00:05:01 = 9851.3/s Avg:    16 Min:     8 Max:  1055 Err:     0 (0.00%)
+Tidying up ...    @ 2026 Dec 15 12:13:09 GMT-08:00 (1797365589513)
+... end of run

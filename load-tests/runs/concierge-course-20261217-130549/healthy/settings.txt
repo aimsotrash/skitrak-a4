@@ -1,0 +1,9 @@
+profile     healthy
+mock        course  http://localhost:9001
+mockConfig  MOCK_LLM_TAIL_RATE=0.0 MOCK_LLM_RATE_LIMIT_RATE=0.0 MOCK_LLM_ERROR_RATE=0.0
+planner     deterministic
+api         http://localhost:8090
+workers     8095 
+started     2026-12-17T21:06:12Z
+jmeterArgs  -Jthreads=96 -Jrate=240 -Jduration=300 -Jrampup=30 -Jskiers=2000 -Jresorts=3 -Jdays=1
+commit      d58e344

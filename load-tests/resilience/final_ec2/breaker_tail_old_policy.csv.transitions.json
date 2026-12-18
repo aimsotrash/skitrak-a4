@@ -1,0 +1,200 @@
+[
+ {
+  "worker": "a0d742941d11-1",
+  "at": 1797562286.399,
+  "from": "closed",
+  "to": "open",
+  "windowCalls": 0,
+  "windowFailureRate": 0.0,
+  "consecutiveFailures": 5
+ },
+ {
+  "worker": "a0d742941d11-1",
+  "at": 1797562291.696,
+  "from": "open",
+  "to": "half_open",
+  "windowCalls": 0,
+  "windowFailureRate": 0.0,
+  "consecutiveFailures": 5
+ },
+ {
+  "worker": "a0d742941d11-1",
+  "at": 1797562292.612,
+  "from": "half_open",
+  "to": "closed",
+  "windowCalls": 0,
+  "windowFailureRate": 0.0,
+  "consecutiveFailures": 0
+ },
+ {
+  "worker": "a0d742941d11-1",
+  "at": 1797562355.656,
+  "from": "closed",
+  "to": "open",
+  "windowCalls": 0,
+  "windowFailureRate": 0.0,
+  "consecutiveFailures": 5
+ },
+ {
+  "worker": "a0d742941d11-1",
+  "at": 1797562361.232,
+  "from": "open",
+  "to": "half_open",
+  "windowCalls": 0,
+  "windowFailureRate": 0.0,
+  "consecutiveFailures": 5
+ },
+ {
+  "worker": "a0d742941d11-1",
+  "at": 1797562362.392,
+  "from": "half_open",
+  "to": "closed",
+  "windowCalls": 0,
+  "windowFailureRate": 0.0,
+  "consecutiveFailures": 0
+ },
+ {
+  "worker": "a0d742941d11-1",
+  "at": 1797562380.931,
+  "from": "closed",
+  "to": "open",
+  "windowCalls": 0,
+  "windowFailureRate": 0.0,
+  "consecutiveFailures": 5
+ },
+ {
+  "worker": "a0d742941d11-1",
+  "at": 1797562386.441,
+  "from": "open",
+  "to": "half_open",
+  "windowCalls": 0,
+  "windowFailureRate": 0.0,
+  "consecutiveFailures": 5
+ },
+ {
+  "worker": "a0d742941d11-1",
+  "at": 1797562387.455,
+  "from": "half_open",
+  "to": "closed",
+  "windowCalls": 0,
+  "windowFailureRate": 0.0,
+  "consecutiveFailures": 0
+ },
+ {
+  "worker": "a0d742941d11-1",
+  "at": 1797562450.054,
+  "from": "closed",
+  "to": "open",
+  "windowCalls": 0,
+  "windowFailureRate": 0.0,
+  "consecutiveFailures": 5
+ },
+ {
+  "worker": "a0d742941d11-1",
+  "at": 1797562455.615,
+  "from": "open",
+  "to": "half_open",
+  "windowCalls": 0,
+  "windowFailureRate": 0.0,
+  "consecutiveFailures": 5
+ },
+ {
+  "worker": "a0d742941d11-1",
+  "at": 1797562458.118,
+  "from": "half_open",
+  "to": "open",
+  "windowCalls": 0,
+  "windowFailureRate": 0.0,
+  "consecutiveFailures": 6
+ },
+ {
+  "worker": "a0d742941d11-1",
+  "at": 1797562463.271,
+  "from": "open",
+  "to": "half_open",
+  "windowCalls": 0,
+  "windowFailureRate": 0.0,
+  "consecutiveFailures": 6
+ },
+ {
+  "worker": "a0d742941d11-1",
+  "at": 1797562465.776,
+  "from": "half_open",
+  "to": "open",
+  "windowCalls": 0,
+  "windowFailureRate": 0.0,
+  "consecutiveFailures": 7
+ },
+ {
+  "worker": "a0d742941d11-1",
+  "at": 1797562470.911,
+  "from": "open",
+  "to": "half_open",
+  "windowCalls": 0,
+  "windowFailureRate": 0.0,
+  "consecutiveFailures": 7
+ },
+ {
+  "worker": "a0d742941d11-1",
+  "at": 1797562473.414,
+  "from": "half_open",
+  "to": "open",
+  "windowCalls": 0,
+  "windowFailureRate": 0.0,
+  "consecutiveFailures": 8
+ },
+ {
+  "worker": "a0d742941d11-1",
+  "at": 1797562479.994,
+  "from": "open",
+  "to": "half_open",
+  "windowCalls": 0,
+  "windowFailureRate": 0.0,
+  "consecutiveFailures": 8
+ },
+ {
+  "worker": "a0d742941d11-1",
+  "at": 1797562482.499,
+  "from": "half_open",
+  "to": "open",
+  "windowCalls": 0,
+  "windowFailureRate": 0.0,
+  "consecutiveFailures": 9
+ },
+ {
+  "worker": "a0d742941d11-1",
+  "at": 1797562487.631,
+  "from": "open",
+  "to": "half_open",
+  "windowCalls": 0,
+  "windowFailureRate": 0.0,
+  "consecutiveFailures": 9
+ },
+ {
+  "worker": "a0d742941d11-1",
+  "at": 1797562490.135,
+  "from": "half_open",
+  "to": "open",
+  "windowCalls": 0,
+  "windowFailureRate": 0.0,
+  "consecutiveFailures": 10
+ },
+ {
+  "worker": "a0d742941d11-1",
+  "at": 1797562495.255,
+  "from": "open",
+  "to": "half_open",
+  "windowCalls": 0,
+  "windowFailureRate": 0.0,
+  "consecutiveFailures": 10
+ },
+ {
+  "worker": "a0d742941d11-1",
+  "at": 1797562496.141,
+  "from": "half_open",
+  "to": "closed",
+  "windowCalls": 0,
+  "windowFailureRate": 0.0,
+  "consecutiveFailures": 0
+ }
+]

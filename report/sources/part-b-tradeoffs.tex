@@ -1,0 +1,72 @@
+% ===================== PART B: TRADEOFFS =====================
+% \input from part-b-concierge.tex, after part-b-cost and before Limitations.
+% Every "paid" column is something measured in this report or documented in the module that
+% implements the choice - nothing here is a hypothetical cost.
+
+\subsection{Tradeoffs}\label{sec:pb-tradeoffs}
+
+Most of the decisions in this part had a defensible alternative. What follows is what was chosen,
+what it bought, and --- the column that is usually missing --- what it cost, with the evidence
+that the cost is real rather than theoretical. Only decisions that were mine are listed: the
+asynchronous pipeline's shape and the resilience layer's timeout, retry and breaker policy were
+chosen by others and are argued where they are reported. Where the rows below depend on those
+mechanisms, as the first one depends on the breaker, the dependency is named rather than the
+decision claimed.
+
+\begin{center}\footnotesize\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}l>{\raggedright\arraybackslash}p{1.65in}>{\raggedright\arraybackslash}p{1.95in}@{}}
+\toprule
+\textbf{Decision} & \textbf{What it buys} & \textbf{What it costs} \\
+\midrule
+Degrade the answer, never drop the job
+  & 0 failed jobs across every profile in \S\ref{sec:pb-loadtest} and \S\ref{sec:pb-coursemock}
+  & 1{,}053 answers in one campaign composed without the model --- correct, grounded, shorter \\[2pt]
+Answer cache per process, not shared
+  & no extra network hop on a request already waiting on a model; no new component to run
+  & the hit rate falls as workers are added, and the figure in \S\ref{sec:pb-cost} is a single-worker best case \\[2pt]
+Shed on queue \emph{age}, not depth
+  & 121 of 121 engagements fired while the queue was still shallow (\S\ref{sec:pb-capacity})
+  & a second sampled quantity, and a threshold expressed in seconds that must track the deadline \\[2pt]
+Both mocks kept, neither replaced
+  & grounded-answer evidence from ours, graded-shape evidence from the course's
+  & two sets of numbers that must be explained against each other rather than one headline \\[2pt]
+Deterministic planner on the course mock
+  & the agent calls all three tools, so the evidence behind each answer is real
+  & the model does no planning there, so those runs do not exercise the planner at all \\[2pt]
+A mock model, not a real provider
+  & faults injectable on demand; runs are repeatable and free
+  & answer \emph{prose} is not evidence of anything; only the grounding pipeline is measured \\
+\bottomrule
+\end{tabular}\end{center}
+
+\paragraph{The one that is genuinely contested.} Degrading rather than failing is the decision
+this whole part is built on, and it is not obviously right. A templated answer composed from tool
+results is correct and grounded, but it is visibly worse prose than the model would have written,
+and the skier is not told which one they got. The alternative --- fail the job, let the client
+retry --- is more honest and strictly worse here: under the slow tail that would have turned 816
+degraded answers into 816 failures while the model was unavailable for seconds at a time, and a
+retry would have hit the same broken dependency. What makes the choice available at all is the
+breaker deciding, on the agent's behalf, that the model is not worth calling --- the agent's part
+is only deciding what to say once that is true. The system reports \texttt{degraded} on every
+such answer so the choice is visible to the caller rather than hidden, which is the compromise.
+The honest statement of the cost is that \textbf{answer quality is the variable this design
+sacrifices first}, deliberately, and the report measures how often that happens rather than
+claiming it does not.
+
+\paragraph{A tradeoff that only showed up under measurement.} The answer cache and the adaptive
+planner are both cost controls, and they are \emph{substitutes}: the cache removes load, the
+adaptive planner fires on load, so a good cache switches the other one off. Measured across the
+sweep in \S\ref{sec:pb-cost}, the adaptive planner's share of jobs falls from 75\,\% to 38\,\% as
+the hit rate climbs, and calls per uncached answer rise from 2.08 to 3.48 in consequence. Neither
+mechanism is wrong and the combined saving is still large, but their separately-measured savings
+cannot be multiplied, and a capacity plan that added them up would overstate what it had. This was
+not designed; it was found by walking the hit rate and noticing that the obvious model missed by
+36\,\%.
+
+\paragraph{What a single worker costs the conclusions.} Every load run in this report uses one
+worker, which keeps the comparison between profiles clean --- the only variable is the fault being
+injected. The price is that three results are single-instance results and would change with a
+pool: the cache hit rate falls as workers are added, since the cache is per process; breaker
+discovery becomes asymmetric in a way one worker cannot show; and the service-rate ceiling in
+\S\ref{sec:pb-capacity} moves from about 2/s to about 15/s at three workers. Where a number
+depends on that, the report says so rather than presenting a single-worker figure as a fleet one.
